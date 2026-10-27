@@ -58,6 +58,89 @@ NM, PT, SC, multiframe, JPEG Lossless, JPEG-LS, JPEG 2000 y RLE. No contienen
 datos de pacientes ni sustituyen la prueba visual de decodificación con DICOM
 anonimizados aprobados para validación clínica.
 
+## Datos del overlay y Link de scroll
+
+Arriba a la izquierda, en lugar del nacimiento, se muestra la edad DICOM `Patient Age (0010,1010)` de
+la imagen/estudio. Si falta, se calcula desde nacimiento y fecha del estudio
+visualizado, también en los previos; no se usa la fecha actual. Abajo a la
+derecha aparecen `Series Number (0020,0011)` y `Series Description (0008,103E)`.
+
+El botón «Link» permite elegir el compañero del viewport activo y enlazar o
+desenlazar su scroll. Cada viewport tiene un compañero como máximo. Los
+indicadores «Link ↔ Vn» identifican ambos extremos, incluso con overlays ocultos.
+El enlace es bidireccional para rueda, arrastre de scroll y navegación por
+instancia. No sincroniza Window/Level ni convierte al compañero en viewport activo.
+
+En RM se crean parejas automáticamente entre series distintas del mismo
+estudio con referencia espacial común, planos paralelos y cobertura solapada,
+sin conflictos de región anatómica o lateralidad en los tags disponibles.
+Se selecciona el corte de posición física más cercana, aunque el orden y el
+número de imágenes difieran. Series sin geometría suficiente, temporales o
+multiframe requieren enlace manual; sin coordenadas compatibles, el enlace
+manual conserva el desplazamiento relativo desde las imágenes elegidas.
+Se respetan los límites de cada serie y se evita propagar eventos de retorno.
+
+Desenlazar deshabilita el enlace automático de esa pareja mientras conserve
+sus series. Reemplazar una serie elimina enlaces obsoletos y reevalúa los
+defaults; cambiar el layout o abrir otro estudio reinicia las preferencias de
+enlace de la sesión. Los previos se pueden enlazar manualmente.
+
+## Identificación de estudios previos
+
+Cada viewport con una serie de otro Study Instance UID muestra un marco
+naranja grueso y un aviso rojo compacto con «ESTUDIO PREVIO», «NO ES EL ESTUDIO
+ACTUAL», la fecha y la descripción del estudio. La comparación usa el estudio
+abierto desde NextRIS y no la serie seleccionada; otra serie del estudio
+actual no genera la advertencia. El aviso sigue visible al hacer scroll,
+cambiar el viewport activo u ocultar los overlays con `O`, y también aparece
+en cada reconstrucción MPR. Se superpone en la parte inferior central y no
+intercepta las herramientas del mouse. Tanto el aviso como el marco se dibujan
+sin modificar el tamaño ni la posición del viewport o del canvas.
+
+## Window/Level por viewport
+
+Los ajustes de Window Width y Window Level, mediante controles, presets o
+mouse, se conservan al recorrer las instancias y fotogramas de la serie.
+Cada viewport mantiene sus propios valores y el overlay refleja el ajuste
+real del mouse. Un ajuste manual tiene prioridad sobre los Presentation States
+automáticos de las siguientes imágenes; seleccionar un PR explícitamente
+permite aplicar su ventana. «Restablecer vista» recupera la ventana original
+de la imagen activa. Cargar otra serie o cambiar el layout inicia una ventana
+nueva con los valores de la serie.
+
+## Notas del técnico
+
+El primer viewport clínico muestra `Additional Patient History (0010,21B0)`
+como «Notas:», debajo de los datos del paciente, arriba a la izquierda. Usa el
+mismo estilo de los demás tags y muestra el texto completo con ajuste de línea,
+sin recuadro ni controles de expansión. En MPR aparece en el stack principal.
+El atajo `O` oculta también estas notas.
+
+Se prioriza el atributo de la imagen activa, coincidiendo con el modal de tags.
+Si falta, se usa el atributo del estudio solicitado mediante QIDO-RS o el
+primer valor no vacío de las instancias cargadas del mismo estudio
+mediante QIDO/WADO-RS. No se muestran marcadores cuando no hay texto ni se usan
+las notas internas de NextRIS como sustituto.
+
+La respuesta de `/api/viewer/session/exchange` incluye `clinicalAccess`, que se
+conserva al renovar el token DICOM. Las notas se muestran para personal de
+NextRIS identificado explícitamente y para usuarios autenticados directamente
+por Keycloak. Se ocultan para pacientes del portal, enlaces compartidos y
+handoffs heredados sin identificación del tipo de acceso.
+
+## Inspección de tags DICOM
+
+En el acceso clínico, `Configuración y herramientas → Ver DICOM tags` abre un
+modal con los atributos de la imagen del viewport seleccionado. Incluye tags
+estándar, privados, campos vacíos y todos los elementos de las secuencias, con
+su ruta de origen. Permite buscar por tag, nombre o valor y recorrer resultados
+en páginas de 100 atributos. Los atributos binarios se identifican sin descargar
+sus píxeles. El modal se cierra con Escape, el botón de cierre o el fondo.
+
+Se consulta la metadata completa de la instancia al abrir el modal; las
+consultas se cancelan al cerrarlo. El botón no aparece en accesos de pacientes
+ni enlaces compartidos. No requiere cambios en NextRIS ni migraciones.
+
 ## Hanging protocols
 
 Los defaults versionados son CT/MR con MPR y fallback stack, CR/DX frontal y

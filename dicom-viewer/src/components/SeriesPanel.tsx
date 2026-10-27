@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DicomStudy, DicomSeries } from '../types/dicom';
+import { instanceProgressKey, type SeriesInstanceProgress } from '../services/instanceProgress';
+import { InstanceMarkers, InstanceMarkerLegend } from './InstanceMarkers';
 
 interface SeriesPanelProps {
   study: DicomStudy;
@@ -7,6 +9,7 @@ interface SeriesPanelProps {
   currentSeries: DicomSeries | null;
   onSeriesSelect: (series: DicomSeries) => void;
   thumbnails: Record<string, string>;
+  instanceProgress: SeriesInstanceProgress;
   isLoadingPriors?: boolean;
   priorStudiesError?: string | null;
   onSeriesDragEnd?: () => void;
@@ -18,9 +21,9 @@ const formatPatientDate = (date: string): string => (
   date?.length === 8 ? `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}` : date
 );
 
-const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSelect' | 'thumbnails' | 'onSeriesDragEnd'> & {
+const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSelect' | 'thumbnails' | 'onSeriesDragEnd' | 'instanceProgress'> & {
   study: DicomStudy;
-}> = ({ study, currentSeries, onSeriesSelect, thumbnails, onSeriesDragEnd }) => {
+}> = ({ study, currentSeries, onSeriesSelect, thumbnails, onSeriesDragEnd, instanceProgress }) => {
   const getModalityIcon = (modality: string): string => {
     const icons: Record<string, string> = {
       CT: '🖥', MR: '🧲', DX: '📸', US: '📡', MG: '🔬', CR: '📷',
@@ -32,6 +35,8 @@ const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSe
   return (
     <div className="series-list study-series-list">
       {study.series.map((series, index) => {
+        const instanceCount = instanceProgress[instanceProgressKey(study.studyInstanceUID, series.seriesInstanceUID)]?.length
+          ?? (series.instances.length ? new Set(series.instances.map(instance => instance.sopInstanceUID)).size : series.numberOfInstances || 0);
         const isActive = currentSeries?.seriesInstanceUID === series.seriesInstanceUID &&
           (currentSeries.studyInstanceUID || study.studyInstanceUID) === study.studyInstanceUID;
         return (
@@ -80,9 +85,10 @@ const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSe
               </div>
               <div className="series-item-body">
                 <span className="series-description">{series.seriesDescription || 'Sin descripción'}</span>
-                <span className="series-count">{series.instances?.length || series.numberOfInstances || 0} img</span>
+                <span className="series-count">{instanceCount} img</span>
               </div>
             </div>
+            <InstanceMarkers studyUID={study.studyInstanceUID} series={series} progress={instanceProgress} />
           </div>
         );
       })}
@@ -139,6 +145,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
   currentSeries,
   onSeriesSelect,
   thumbnails,
+  instanceProgress,
   isLoadingPriors = false,
   priorStudiesError = null,
   onSeriesDragEnd,
@@ -182,6 +189,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
 
       <div className="series-selector-section">
         <h4>Estudios y series</h4>
+        <InstanceMarkerLegend />
         <div className="patient-studies-list">
           <section className="study-series-group current-study-group">
             <button
@@ -199,7 +207,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
                 <span className="study-expand-chevron" aria-hidden="true">{isCurrentStudyExpanded ? '−' : '+'}</span>
               </span>
             </button>
-            {isCurrentStudyExpanded && <SeriesItems study={study} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} />}
+            {isCurrentStudyExpanded && <SeriesItems study={study} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} instanceProgress={instanceProgress} />}
           </section>
 
           {(isLoadingPriors || priorStudies.length > 0 || priorStudiesError) && (
@@ -226,7 +234,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
                   </span>
                   <span className="study-expand-chevron" aria-hidden="true">{isExpanded ? '−' : '+'}</span>
                 </button>
-                {isExpanded && <SeriesItems study={priorStudy} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} />}
+                {isExpanded && <SeriesItems study={priorStudy} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} instanceProgress={instanceProgress} />}
               </section>
             );
           })}

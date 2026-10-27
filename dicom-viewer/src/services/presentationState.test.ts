@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DicomInstance, DicomStudy } from '../types/dicom';
-import { buildPresentationStateDataset, parsePresentationState, serializePresentationState } from './presentationState';
+import { buildPresentationStateDataset, parsePresentationState, restorePresentationGraphic, serializePresentationState } from './presentationState';
 
 const study: DicomStudy = {
   studyInstanceUID: '1.2.3.4', patientName: 'TEST^PATIENT', patientID: 'P1',
@@ -13,6 +13,47 @@ const instance: DicomInstance = {
 };
 
 describe('GSPS serialization', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('restores a saved distance as a renderable Length annotation in a new viewport', async () => {
+    const viewport = { getImageData: () => ({ imageData: {
+      worldToIndex: (p: number[]) => p, indexToWorld: (p: number[]) => p,
+    } }), getCurrentImageId: () => 'new-session:image', getCamera: () => ({ viewPlaneNormal: [0, 0, 1], viewUp: [0, -1, 0] }) };
+    const { dataset } = buildPresentationStateDataset(study, instance, { windowWidth: 256, windowCenter: 128 }, false,
+      [{ metadata: { toolName: 'Length' }, data: { handles: { points: [[10, 20, 0], [30, 40, 0]] } } }], viewport);
+    const parsed = parsePresentationState(await serializePresentationState(dataset).arrayBuffer());
+    const restored = restorePresentationGraphic(parsed.graphics[0], viewport, instance, 'restored');
+    expect(restored.metadata).toMatchObject({ toolName: 'Length', referencedImageId: 'new-session:image' });
+    expect(restored.data.handles.points).toEqual([[10, 20, 0], [30, 40, 0]]);
+    expect(restored.data.handles.textBox.hasMoved).toBe(false);
+    expect(restored.invalidated).toBe(true);
+  });
+
+  it('restores open and closed contours and preserves every point on the next save', () => {
+    const viewport = { canvasToWorld: (p: number[]) => [...p, 0], worldToCanvas: (p: number[]) => p };
+    for (const points of [[1, 1, 10, 10, 20, 1], [1, 1, 10, 10, 20, 1, 1, 1]]) {
+      const restored = restorePresentationGraphic({ type: 'POLYLINE', points }, viewport, instance, 'contour');
+      expect(restored.data.contour.closed).toBe(points.length === 8);
+      const { state } = buildPresentationStateDataset(study, instance, { windowWidth: 256, windowCenter: 128 }, false, [restored], viewport);
+      expect(state.graphics[0].points.slice(0, points.length)).toEqual(points);
+    }
+  });
+
+  it('saves annotation graphics in a browser without the Node Buffer global', async () => {
+    vi.stubGlobal('Buffer', undefined);
+    const viewport = { getImageData: () => ({ imageData: { worldToIndex: (point: number[]) => point } }) };
+    const annotation = { metadata: { toolName: 'Length' }, data: { handles: { points: [[10, 20, 0], [30, 40, 0]] } } };
+    const { dataset } = buildPresentationStateDataset(study, instance,
+      { windowWidth: 256, windowCenter: 128 }, false, [annotation], viewport, '1.2.3.4.6');
+    const blob = serializePresentationState(dataset);
+    expect(blob.type).toBe('application/dicom');
+    const buffer = await blob.arrayBuffer();
+    expect(String.fromCharCode(...new Uint8Array(buffer, 128, 4))).toBe('DICM');
+    const parsed = parsePresentationState(buffer);
+    expect(parsed.referencedSopInstanceUID).toBe(instance.sopInstanceUID);
+    expect(parsed.graphics).toEqual([{ type: 'POLYLINE', points: [11, 21, 31, 41], filled: undefined }]);
+  });
+
   it('writes a Part 10 object without pixel data and preserves the image reference', async () => {
     const viewport = { worldToCanvas: (point: number[]) => point, getImageData: () => ({ imageData: {
       worldToIndex: (point: number[]) => point,

@@ -3,9 +3,13 @@ import { RenderingEngine, Enums, volumeLoader, cache, setVolumesForViewports } f
 import * as cornerstoneTools from '@cornerstonejs/tools';
 import { DicomSeries } from '../types/dicom';
 import { dicomWebService } from '../services/dicomWeb';
+import PriorStudyWarning from './PriorStudyWarning';
 
 interface MPRViewProps {
   studyInstanceUID: string;
+  currentStudyInstanceUID: string;
+  studyDate?: string;
+  studyDescription?: string;
   series: DicomSeries;
   onBack: () => void;
   embedded?: boolean;
@@ -20,6 +24,9 @@ type ViewportId = 'axial' | 'sagittal' | 'coronal';
 
 const MPRView: React.FC<MPRViewProps> = ({
   studyInstanceUID,
+  currentStudyInstanceUID,
+  studyDate,
+  studyDescription,
   series,
   onBack,
   embedded = false,
@@ -266,10 +273,14 @@ const MPRView: React.FC<MPRViewProps> = ({
   }, [scheduleResize]);
 
   const getViewportClass = (viewportId: ViewportId) => {
-    if (maximizedViewport === null) return 'mpr-viewport-container';
-    if (maximizedViewport === viewportId) return 'mpr-viewport-container maximized';
-    return 'mpr-viewport-container hidden';
+    const base = `mpr-viewport-container${studyInstanceUID !== currentStudyInstanceUID ? ' is-prior-study' : ''}`;
+    if (maximizedViewport === null) return base;
+    if (maximizedViewport === viewportId) return `${base} maximized`;
+    return `${base} hidden`;
   };
+
+  const renderStudyWarning = () => <PriorStudyWarning currentStudyInstanceUID={currentStudyInstanceUID}
+    displayedStudyInstanceUID={studyInstanceUID} studyDate={studyDate} studyDescription={studyDescription} />;
 
   const annotationTools = [
     { name: 'Length', label: '📏 Longitud', toolName: cornerstoneTools.LengthTool.toolName },
@@ -283,6 +294,7 @@ const MPRView: React.FC<MPRViewProps> = ({
   const renderViewports = () => (
     <>
       <div className={getViewportClass('axial')}>
+        {renderStudyWarning()}
         <div className="mpr-viewport-label">Axial</div>
         <div
           ref={axialRef}
@@ -291,6 +303,7 @@ const MPRView: React.FC<MPRViewProps> = ({
         />
       </div>
       <div className={getViewportClass('sagittal')}>
+        {renderStudyWarning()}
         <div className="mpr-viewport-label">Sagital</div>
         <div
           ref={sagittalRef}
@@ -299,6 +312,7 @@ const MPRView: React.FC<MPRViewProps> = ({
         />
       </div>
       <div className={getViewportClass('coronal')}>
+        {renderStudyWarning()}
         <div className="mpr-viewport-label">Coronal</div>
         <div
           ref={coronalRef}

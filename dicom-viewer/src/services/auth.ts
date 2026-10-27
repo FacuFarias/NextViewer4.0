@@ -37,6 +37,14 @@ export async function getCurrentUser(): Promise<User | null> {
   return user && !user.expired ? user : null;
 }
 
+export async function hasClinicalAccess(): Promise<boolean> {
+  if (shareAccess) return false;
+  const handoff = getTokenHandoff();
+  // Legacy handoffs do not identify whether the user is staff or a patient.
+  if (handoff) return handoff.clinicalAccess === true;
+  return Boolean(await getCurrentUser());
+}
+
 export async function ensureAuthenticated(
   returnUrl: string,
   studyInstanceUID: string

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { ViewerMeasurement } from '../hooks/useDicomViewer';
 import type { PresentationState } from '../types/presentationState';
 
@@ -13,6 +13,7 @@ interface MeasurementsPanelProps {
   activePresentationStateUID?: string | null;
   onPresentationStateApply?: (state: PresentationState | null) => void;
   onPresentationStateSave?: () => Promise<void>;
+  onPresentationStateDelete?: (state: PresentationState) => Promise<void>;
 }
 
 const MeasurementsPanel: React.FC<MeasurementsPanelProps> = ({
@@ -21,8 +22,19 @@ const MeasurementsPanel: React.FC<MeasurementsPanelProps> = ({
   onMeasurementSelect,
   onMeasurementRemove,
   presentationStates = [], activeSopInstanceUID, activeFrameNumber, activePresentationStateUID,
-  onPresentationStateApply, onPresentationStateSave,
-}) => (
+  onPresentationStateApply, onPresentationStateSave, onPresentationStateDelete,
+}) => {
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deletePR = async (item: PresentationState) => {
+    if (!onPresentationStateDelete || deleting || !window.confirm(`¿Eliminar el PR de ${item.authorName || 'Autor no registrado'}?`)) return;
+    setDeleting(item.sopInstanceUID);
+    setDeleteError('');
+    try { await onPresentationStateDelete(item); }
+    catch (error) { setDeleteError(error instanceof Error ? error.message : 'No se pudo eliminar el PR.'); }
+    finally { setDeleting(null); }
+  };
+  return (
   <section className="measurements-panel" aria-label="Mediciones realizadas">
     <div className="measurements-panel-header">
       <span>Mediciones</span>
@@ -70,13 +82,23 @@ const MeasurementsPanel: React.FC<MeasurementsPanelProps> = ({
       <div className="measurements-panel-header"><span>Presentation State</span><span className="measurements-panel-count">{presentationStates.length}</span></div>
       <button type="button" className="measurement-save-btn" onClick={() => void onPresentationStateSave()} disabled={!activeSopInstanceUID}>Guardar PR</button>
       {presentationStates.filter(item => item.referencedSopInstanceUID === activeSopInstanceUID && (!item.referencedFrameNumber || item.referencedFrameNumber === activeFrameNumber)).map(item => (
-        <button type="button" key={item.sopInstanceUID} className={`presentation-state-item${item.sopInstanceUID === activePresentationStateUID ? ' active' : ''}`} onClick={() => onPresentationStateApply?.(item)}>
-          {item.creationDate} {item.creationTime.slice(0, 6)}
-        </button>
+        <div key={item.sopInstanceUID} className="presentation-state-row">
+          <button type="button" className={`presentation-state-item${item.sopInstanceUID === activePresentationStateUID ? ' active' : ''}`} onClick={() => onPresentationStateApply?.(item)}>
+            <span>{item.creationDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$3/$2/$1')} {item.creationTime.slice(0, 6).replace(/^(\d{2})(\d{2})(\d{2})$/, '$1:$2:$3')}</span>
+            <span className="presentation-state-author">{item.authorName || 'Autor no registrado'}</span>
+          </button>
+          {item.canDelete && onPresentationStateDelete && <button type="button" className="presentation-state-delete"
+            disabled={deleting !== null} onClick={() => void deletePR(item)}
+            title="Eliminar PR" aria-label={`Eliminar PR de ${item.authorName || 'Autor no registrado'} del ${item.creationDate} ${item.creationTime}`}>
+            {deleting === item.sopInstanceUID ? '…' : '×'}
+          </button>}
+        </div>
       ))}
+      {deleteError && <p className="presentation-state-error" role="alert">{deleteError}</p>}
       {activePresentationStateUID && <button type="button" className="presentation-state-item" onClick={() => onPresentationStateApply?.(null)}>Vista original</button>}
     </section>}
   </section>
 );
+};
 
 export default MeasurementsPanel;

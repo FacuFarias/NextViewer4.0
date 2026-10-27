@@ -22,4 +22,6 @@ export interface PresentationState {
   columns: number;
   graphics: PresentationGraphic[];
   blob?: Blob;
+  authorName?: string;
+  canDelete?: boolean;
 }

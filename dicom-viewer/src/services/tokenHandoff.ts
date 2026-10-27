@@ -17,6 +17,7 @@ export interface TokenHandoffSession {
   personalizationAccessToken?: string;
   personalizationExpiresAt?: number;
   personalizationEnabled?: boolean;
+  clinicalAccess?: boolean;
 }
 
 export interface TokenHandoffResult {
@@ -55,6 +56,7 @@ export async function exchangeHandoffCode(
     personalizationAccessToken: payload.data.viewerAccessToken,
     personalizationExpiresAt: Math.floor(Date.now() / 1000) + Number(payload.data.viewerExpiresIn || 28800),
     personalizationEnabled: Boolean(payload.data.personalizationEnabled),
+    clinicalAccess: payload.data.clinicalAccess === true,
     expiresAt: Math.floor(Date.now() / 1000) + Number(payload.data.expiresIn || 300),
     studyInstanceUID,
     authorizedParty: 'nextris-handoff',

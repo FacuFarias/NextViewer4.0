@@ -349,6 +349,7 @@ export const AnnotationToolbar: React.FC<{
   onUndo?: () => void;
   onReferenceLinesToggle?: () => void;
   referenceLinesEnabled?: boolean;
+  viewportLinkControls?: React.ReactNode;
   layout?: HangingLayout;
   onLayoutChange?: (layout: GridLayout) => void;
   toolsSidebarOpen?: boolean;
@@ -361,6 +362,7 @@ export const AnnotationToolbar: React.FC<{
 }> = ({
   activeTool = 'WindowLevel', onToolChange, onResetView, onInvertColors, onUndo,
   onReferenceLinesToggle, referenceLinesEnabled = false,
+  viewportLinkControls,
   layout, onLayoutChange, toolsSidebarOpen = false, onToolsToggle,
   mouseToolBindings, onMouseToolChange,
   shiftMouseToolBindings, onShiftMouseToolChange,
@@ -470,6 +472,8 @@ export const AnnotationToolbar: React.FC<{
           <span className="toolbar-toggle-state" aria-hidden="true">{referenceLinesEnabled ? 'ON' : 'OFF'}</span>
         </button>
       </>}
+
+      {viewportLinkControls}
 
       {layout && onLayoutChange && <>
         <div className="toolbar-divider" aria-hidden="true" />

@@ -8,7 +8,7 @@ import {
   useParams,
 } from 'react-router-dom';
 import DicomViewer from './components/DicomViewer';
-import { ensureAuthenticated, handleSigninCallback, setShareAccess } from './services/auth';
+import { ensureAuthenticated, handleSigninCallback, hasClinicalAccess, setShareAccess } from './services/auth';
 import { dicomWebService } from './services/dicomWeb';
 import { parseViewerRequest } from './services/viewerRequest';
 import { getRuntimeConfig } from './services/runtimeConfig';
@@ -35,6 +35,7 @@ function ViewerRoute() {
   const { studyInstanceUID: pathStudyInstanceUID } = useParams();
   const location = useLocation();
   const [ready, setReady] = useState(false);
+  const [clinicalAccess, setClinicalAccess] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const parsed = useMemo(
     () => parseViewerRequest(location.search, pathStudyInstanceUID),
@@ -45,6 +46,7 @@ function ViewerRoute() {
     let cancelled = false;
     const prepare = async () => {
       if (!parsed.request) return;
+      setReady(false);
       try {
         const isShare = parsed.request.source === 'share';
         setShareAccess(isShare);
@@ -57,7 +59,11 @@ function ViewerRoute() {
           );
           if (!authenticated) return;
         }
-        if (!cancelled) setReady(true);
+        const clinical = !isShare && await hasClinicalAccess();
+        if (!cancelled) {
+          setClinicalAccess(clinical);
+          setReady(true);
+        }
       } catch (error) {
         if (!cancelled) {
           setAuthError(error instanceof Error ? error.message : 'No se pudo iniciar la sesión clínica.');
@@ -78,6 +84,7 @@ function ViewerRoute() {
     <DicomViewer
       studyInstanceUID={parsed.request.studyInstanceUID}
       shareAccess={parsed.request.source === 'share'}
+      clinicalAccess={clinicalAccess}
     />
   );
 }

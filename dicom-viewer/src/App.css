@@ -1140,6 +1140,7 @@ select {
 
 .series-item {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px;
   background-color: var(--background-color);
@@ -1195,6 +1196,53 @@ select {
 .series-item-info {
   flex: 1;
   min-width: 0;
+}
+
+.instance-markers {
+  flex: 0 0 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-color) transparent;
+  cursor: default;
+}
+
+.instance-markers-track {
+  display: flex;
+  gap: 1px;
+  height: 6px;
+}
+
+.instance-marker {
+  display: block;
+  flex: 1 0 2px;
+  height: 6px;
+  border-radius: 1px;
+}
+
+.instance-marker.pending { background: #6b7280; }
+.instance-marker.downloaded { background: #a78bfa; }
+.instance-marker.viewed { background: #22c55e; }
+
+.instance-marker-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 0 10px 8px;
+  color: var(--text-secondary);
+  font-size: 0.65rem;
+}
+
+.instance-marker-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.instance-marker-legend .instance-marker {
+  flex: none;
+  width: 8px;
 }
 
 .series-item-header {
@@ -4834,6 +4882,12 @@ body {
     letter-spacing: 0.1em;
   }
 
+  .series-sidebar .series-selector-section > h4,
+  .series-sidebar .instance-marker-legend,
+  .series-sidebar .instance-markers {
+    display: none;
+  }
+
   .series-sidebar .series-list {
     display: flex;
     flex: 0 0 auto;
@@ -4857,7 +4911,7 @@ body {
 
   .series-sidebar .series-item {
     width: 166px;
-    height: 58px;
+    height: 70px;
     min-width: 166px;
     flex: 0 0 166px;
     gap: 6px;
@@ -4945,12 +4999,14 @@ body {
   }
 
   .clinical-viewport-grid,
+  .clinical-viewport-grid.clinical-resizable,
   .clinical-viewport-grid.layout-1x1,
   .clinical-viewport-grid.layout-1x2,
   .clinical-viewport-grid.layout-2x1,
   .clinical-viewport-grid.layout-2x2,
   .clinical-viewport-grid.layout-mpr,
   .clinical-viewport-grid.mpr-composite-layout {
+    position: relative;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     grid-auto-rows: unset;
@@ -4960,9 +5016,25 @@ body {
     background: #000;
   }
 
-  .clinical-stack-panel:not(.active),
   .clinical-viewport-grid .mpr-reconstruction-panel {
     display: none;
+  }
+
+  /* Cornerstone resizes every enabled stack, including inactive ones. Keep
+     their canvases measurable so a hidden panel cannot acquire a zero-size
+     camera, then reveal it in the same cell when selected. */
+  .clinical-viewport-grid .clinical-stack-panel:not(.active) {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .clinical-viewport-grid .clinical-stack-panel {
+    /* Desktop assigns inline grid positions with divider tracks. */
+    grid-column: 1 / -1 !important;
+    grid-row: 1 / -1 !important;
   }
 
   .clinical-stack-panel.active {
@@ -5362,7 +5434,7 @@ body {
   }
 
   .series-sidebar .series-item {
-    height: 50px;
+    height: 62px;
   }
 
   .series-sidebar .series-thumbnail-container {
@@ -5997,3 +6069,162 @@ body {
     left: calc(100% + 8px);
   }
 }
+
+
+/* Match the patient overlay tags while allowing the complete note to wrap. */
+.overlay-top-left.has-study-notes { max-width: 47%; }
+
+.overlay-study-notes .overlay-value {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* The native modal keeps keyboard focus and image tools outside the dialog inert. */
+.dicom-tags-dialog {
+  margin: auto;
+  width: min(1120px, calc(100vw - 32px));
+  max-width: none;
+  height: min(800px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
+  padding: 0;
+  border: 1px solid #655087;
+  border-radius: 12px;
+  background: #1b1b1d;
+  color: #ededf0;
+  box-shadow: 0 20px 70px #0009;
+}
+
+.dicom-tags-dialog::backdrop { background: #000a; }
+.dicom-tags-content { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.dicom-tags-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px; border-bottom: 1px solid #39333f; }
+.dicom-tags-header h2 { margin: 0; color: #d8b4fe; font-size: 20px; }
+.dicom-tags-header p { margin: 6px 0 0; color: #b8b8c1; font-size: 13px; }
+.dicom-tags-dialog button { padding: 7px 12px; border: 1px solid #64517e; border-radius: 6px; background: #30263c; color: #eee5ff; cursor: pointer; }
+.dicom-tags-dialog button:disabled { opacity: .4; cursor: default; }
+.dicom-tags-dialog .dicom-tags-close { flex: 0 0 auto; font-size: 24px; line-height: 1; }
+.dicom-tags-dialog :focus-visible { outline: 2px solid #c4a1f7; outline-offset: 2px; }
+.dicom-tags-search { display: grid; gap: 7px; padding: 14px 20px; }
+.dicom-tags-search label { font-size: 13px; }
+.dicom-tags-search input { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px 12px; border: 1px solid #5e5567; border-radius: 6px; background: #101013; color: #fff; font-size: 14px; }
+.dicom-tags-search input::placeholder { color: #a09aa8; }
+.dicom-tags-search [role="status"] { color: #b8b8c1; font-size: 12px; }
+.dicom-tags-message { padding: 16px 20px; }
+.dicom-tags-message [role="alert"] { color: #fca5a5; }
+.dicom-tags-table-container { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.dicom-tags-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.dicom-tags-table th { position: sticky; top: 0; z-index: 1; background: #302739; color: #ddc5fa; text-align: left; }
+.dicom-tags-table th, .dicom-tags-table td { padding: 10px 12px; border-bottom: 1px solid #39343d; vertical-align: top; overflow-wrap: anywhere; }
+.dicom-tags-table th:nth-child(1) { width: 21%; }
+.dicom-tags-table th:nth-child(2) { width: 24%; }
+.dicom-tags-table th:nth-child(3) { width: 50px; white-space: nowrap; }
+.dicom-tags-table tbody tr:nth-child(even) { background: #ffffff04; }
+.dicom-tags-path { display: block; margin-top: 5px; color: #a6a0af; font-size: 11px; }
+.dicom-tags-value { white-space: pre-wrap; }
+
+.overlay-series-description .overlay-value { white-space: normal; overflow-wrap: anywhere; }
+.viewport-link-controls { position: relative; z-index: 35; }
+.viewport-link-popup {
+  position: absolute; z-index: 90; top: calc(100% + 8px); right: 0;
+  display: flex; flex-direction: column; gap: 12px;
+  width: min(330px, calc(100vw - 24px)); padding: 14px;
+  border: 1px solid #356b78; border-radius: 9px; background: #202326;
+  color: #e2e8f0; box-shadow: 0 14px 30px #0008; font-size: 13px;
+}
+.viewport-link-popup strong { color: #a5f3fc; }
+.viewport-link-popup label { display: flex; flex-direction: column; gap: 6px; }
+.viewport-link-popup select { width: 100%; padding: 8px; background: #171717; color: #f8fafc; border: 1px solid #52606d; border-radius: 5px; }
+.viewport-link-popup p { margin: 0; line-height: 1.4; color: #cbd5e1; }
+.viewport-link-action { padding: 8px 12px; border: 1px solid #22d3ee; border-radius: 6px; background: #164e63; color: #ecfeff; cursor: pointer; }
+.viewport-link-badge {
+  position: absolute; top: 35px; left: 50%; transform: translateX(-50%); z-index: 11;
+  padding: 3px 7px; border: 1px solid #22d3ee; border-radius: 5px;
+  color: #a5f3fc; background: #083344e6; font-size: 11px; font-weight: 700; white-space: nowrap; pointer-events: none;
+}
+
+@media (max-width: 900px) {
+  .dicom-overlay .overlay-series-description .overlay-value { white-space: normal; }
+  .viewport-link-popup-mobile { position: fixed; z-index: 160; top: 65px; right: 12px; }
+}
+
+/* A comparison study must remain unmistakable, even with DICOM overlays hidden. */
+.clinical-stack-panel { position: relative; }
+
+.clinical-stack-panel.is-prior-study,
+.clinical-stack-panel.is-prior-study.active,
+.clinical-stack-panel.is-prior-study.drag-over,
+.mpr-viewport-container.is-prior-study {
+  border-color: #fb923c;
+}
+
+/* Draw the thicker frame over the panel without changing the canvas geometry. */
+.clinical-stack-panel.is-prior-study::after,
+.mpr-viewport-container.is-prior-study::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  border: 4px solid #fb923c;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.prior-study-warning {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 24;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(280px, calc(100% - 24px));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid #fb923c;
+  border-radius: 5px;
+  background: #991b1bf2;
+  color: #fff;
+  text-align: left;
+  pointer-events: none;
+}
+
+.prior-study-warning-icon {
+  flex: 0 0 auto;
+  color: #fef08a;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.prior-study-warning-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.prior-study-warning strong { color: #fef08a; font-size: 15px; font-weight: 900; line-height: 1.1; }
+.prior-study-warning-subtitle { font-size: 10px; font-weight: 800; line-height: 1.25; }
+.prior-study-warning-details { font-size: 11px; line-height: 1.3; overflow-wrap: anywhere; }
+
+/* Keep the warning above the DICOM metadata in the lower corners. */
+.clinical-stack-panel .prior-study-warning { bottom: 104px; }
+
+@media (max-width: 900px) {
+  /* Leave the mobile toolbar button and the bottom DICOM tags unobstructed. */
+  .clinical-stack-panel .prior-study-warning { bottom: 56px; }
+}
+
+.dicom-tags-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid #39333f; font-size: 13px; }
+.dicom-tags-footer > div { display: flex; gap: 8px; }
+
+@media (max-width: 600px) {
+  .dicom-tags-dialog { width: calc(100vw - 12px); height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); border-radius: 8px; }
+  .dicom-tags-header, .dicom-tags-search, .dicom-tags-footer { padding: 12px; }
+  .dicom-tags-table { min-width: 640px; }
+}
+
+/* PR ownership and authorized deletion. */
+.presentation-state-row { display: flex; align-items: stretch; gap: 4px; margin-top: 4px; }
+.presentation-state-row .presentation-state-item { flex: 1; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.presentation-state-author { color: #d4d4d8; font-size: 11px; overflow-wrap: anywhere; }
+.presentation-state-delete { flex: 0 0 32px; border: 1px solid #523638; border-radius: 4px; background: #302224; color: #fda4af; font-size: 20px; cursor: pointer; }
+.presentation-state-delete:hover { background: #54252b; }
+.presentation-state-delete:disabled { opacity: .5; cursor: wait; }
+.presentation-state-error { color: #fda4af; font-size: 12px; margin-top: 8px; }

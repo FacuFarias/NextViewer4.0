@@ -3,10 +3,12 @@ export interface DicomStudy {
   patientName: string;
   patientID: string;
   patientBirthDate?: string;
+  patientAge?: string;
   patientSex?: string;
   studyDate: string;
   studyTime?: string;
   studyDescription: string;
+  additionalPatientHistory?: string;
   accessionNumber?: string;
   modality: string;
   numberOfSeries?: number;
@@ -30,6 +32,8 @@ export interface DicomSeries {
 }
 
 export interface DicomInstance {
+  patientAge?: string;
+  additionalPatientHistory?: string;
   sopInstanceUID: string;
   sopClassUID?: string;
   instanceNumber: number;
@@ -53,6 +57,7 @@ export interface DicomInstance {
   frameOfReferenceUID?: string;
   modality?: string;
   seriesNumber?: number;
+  seriesDescription?: string;
   transferSyntaxUID?: string;
   bodyPartExamined?: string;
   laterality?: string;

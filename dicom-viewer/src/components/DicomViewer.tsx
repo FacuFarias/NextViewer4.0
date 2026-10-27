@@ -5,6 +5,7 @@ import type { ClinicalMouseTool } from '../types/tools';
 import { dicomWebService } from '../services/dicomWeb';
 import { getConfig } from '../services/config';
 import { selectPriorStudies } from '../services/priorStudies';
+import { getViewportStudyNotes } from '../services/studyNotes';
 import { isClinicalImageModality, isSeriesMprCapable, resolveViewerModality } from '../services/viewerModality';
 import {
   assignSeries, layoutSlotCount, listPersonalProtocols, resolvePrimaryModality, selectHangingProtocol,
@@ -12,6 +13,10 @@ import {
 import { hasPersonalizationAccess } from '../services/tokenHandoff';
 import { useDicomViewer } from '../hooks/useDicomViewer';
 import DicomOverlay from './DicomOverlay';
+import PriorStudyWarning from './PriorStudyWarning';
+import ViewportLinkControls from './ViewportLinkControls';
+import DicomTagsModal from './DicomTagsModal';
+import type { DicomTagsTarget } from '../types/dicomTags';
 import DownloadButton from './DownloadButton';
 import HangingProtocolsPanel from './HangingProtocolsPanel';
 import { IconMPR } from './Icons';
@@ -25,7 +30,7 @@ const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 500;
 const MOBILE_VIEWER_QUERY = '(max-width: 900px)';
 
-interface DicomViewerProps { studyInstanceUID: string; shareAccess: boolean }
+interface DicomViewerProps { studyInstanceUID: string; shareAccess: boolean; clinicalAccess: boolean }
 
 interface LayoutSnapshot {
   layout: HangingProtocol['layout'];
@@ -71,14 +76,15 @@ function buildTrackTemplate(ratios: number[]): string {
   ]).join(' ');
 }
 
-export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomViewerProps) {
+export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAccess }: DicomViewerProps) {
   const {
-    state, registerViewportElement, applyProtocolLayout, loadSeries, selectViewport,
+    state, instanceStudyNotes, instanceProgress, registerViewportElement, applyProtocolLayout, loadSeries, selectViewport,
     setWindowLevel, resetView, invertColors, mouseToolBindings, setMouseToolBinding,
     shiftMouseToolBindings, setShiftMouseToolBinding,
     setImageIndex, undoLastAnnotation, referenceLinesEnabled, setReferenceLinesEnabled,
     measurements, selectMeasurement, removeMeasurement, presentationStates,
-    activePresentationStateUID, applyPresentationState, savePresentationState,
+    activePresentationStateUID, applyPresentationState, savePresentationState, deletePresentationState,
+    viewportLinks, toggleViewportLink,
   } = useDicomViewer(studyInstanceUID);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [priorStudies, setPriorStudies] = useState<DicomStudy[]>([]);
@@ -95,6 +101,9 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
   const [layoutHistory, setLayoutHistory] = useState<LayoutSnapshot[]>([]);
   const [dragOverViewportId, setDragOverViewportId] = useState<string | null>(null);
   const [showOverlays, setShowOverlays] = useState(true);
+  const [dicomTagsTarget, setDicomTagsTarget] = useState<DicomTagsTarget | null>(null);
+  const closeDicomTags = useCallback(() => setDicomTagsTarget(null), []);
+  useEffect(() => setDicomTagsTarget(null), [studyInstanceUID]);
   const [viewportColumnRatios, setViewportColumnRatios] = useState<number[]>([1]);
   const [viewportRowRatios, setViewportRowRatios] = useState<number[]>([1]);
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia(MOBILE_VIEWER_QUERY).matches);
@@ -102,6 +111,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
   const viewportRatioStudyRef = useRef<string | undefined>(undefined);
   const horizontalViewportGridRef = useRef<HTMLDivElement | null>(null);
   const config = getConfig();
+  const canInspectDicomTags = clinicalAccess && !shareAccess;
   const canEditProtocols = !shareAccess && hasPersonalizationAccess();
   const activeViewport = useMemo(
     () => state.viewports.find(viewport => viewport.id === state.activeViewportId) || state.viewports[0],
@@ -524,6 +534,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
   useEffect(() => {
     const handlePresentationStateShortcut = (event: KeyboardEvent) => {
       const target = event.target;
+      if (target instanceof Element && target.closest('dialog[open]')) return;
       const isEditing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
       const isSaveShortcut = event.code === 'KeyS' || event.key.toLowerCase() === 's';
@@ -541,15 +552,33 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
     if (!viewport) return null;
     const modality = resolveViewerModality(viewport.series?.modality, state.currentStudy?.modality, viewport.instance?.modality);
     const viewportStudyUID = viewport.series?.studyInstanceUID || state.currentStudy?.studyInstanceUID;
-    const viewportStudy = availableStudies.find(study => study.studyInstanceUID === viewportStudyUID) || state.currentStudy;
+    const isPriorStudy = Boolean(viewport.series && viewportStudyUID && viewportStudyUID !== studyInstanceUID);
+    const viewportStudy = availableStudies.find(study => study.studyInstanceUID === viewportStudyUID);
+    const scrollLink = viewportLinks.find(link => link.leftId === viewport.id || link.rightId === viewport.id);
+    const partner = scrollLink && state.viewports.find(item => item.id === (scrollLink.leftId === viewport.id ? scrollLink.rightId : scrollLink.leftId));
+    const studyNotes = getViewportStudyNotes(
+      viewportStudy, instanceStudyNotes, viewport.slot, mprActive,
+      clinicalAccess && state.currentStudy?.studyInstanceUID === studyInstanceUID, shareAccess,
+      viewport.instance?.additionalPatientHistory,
+    );
     return (
       <section
         key={viewport.id}
-        className={`clinical-stack-panel viewer-modality-${modality} ${state.activeViewportId === viewport.id ? 'active' : ''} ${dragOverViewportId === viewport.id ? 'drag-over' : ''}`}
+        className={`clinical-stack-panel viewer-modality-${modality} ${isPriorStudy ? 'is-prior-study' : ''} ${state.activeViewportId === viewport.id ? 'active' : ''} ${dragOverViewportId === viewport.id ? 'drag-over' : ''}`}
         style={gridPosition ? {
           gridColumn: gridPosition.column * 2 + 1,
           gridRow: gridPosition.row * 2 + 1,
         } : undefined}
+        onMouseDownCapture={event => {
+          const bindings = event.shiftKey ? shiftMouseToolBindings : mouseToolBindings;
+          const button = event.button === 0 ? 'primary' : event.button === 1 ? 'auxiliary' : 'secondary';
+          if (state.activeViewportId !== viewport.id && bindings[button] === 'Length') {
+            // Select before Cornerstone receives the event and starts a measurement.
+            event.preventDefault();
+            event.stopPropagation();
+            selectViewport(viewport.id);
+          }
+        }}
         onMouseDown={() => selectViewport(viewport.id)}
         onContextMenu={event => event.preventDefault()}
         onDragOver={event => handleViewportDragOver(event, viewport.id)}
@@ -558,6 +587,9 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
       >
         <div className="viewport-area">
           <div className="viewport-container">
+            <PriorStudyWarning currentStudyInstanceUID={studyInstanceUID}
+              displayedStudyInstanceUID={viewport.series ? viewportStudyUID : undefined}
+              studyDate={viewportStudy?.studyDate} studyDescription={viewportStudy?.studyDescription} />
             <div
               ref={element => registerViewportElement(viewport.id, element)}
               id={viewport.id}
@@ -571,8 +603,9 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
             </div>
             {dragOverViewportId === viewport.id && <div className="viewport-drop-hint">Soltar serie aquí</div>}
             {viewport.label && <span className="clinical-viewport-label">{viewport.label}</span>}
+            {partner && <span className="viewport-link-badge">Link ↔ V{partner.slot + 1}{scrollLink?.automatic ? ' · AUTO' : ''}</span>}
             {showOverlays && viewport.isLoaded && viewportStudy && (
-              <DicomOverlay study={viewportStudy} instance={viewport.instance} imageIndex={viewport.imageIndex} totalImages={viewport.series?.instances.length || 0} windowLevel={viewport.windowLevel} />
+              <DicomOverlay study={viewportStudy} instance={viewport.instance} series={viewport.series} imageIndex={viewport.imageIndex} totalImages={viewport.series?.instances.length || 0} windowLevel={viewport.windowLevel} studyNotes={studyNotes} />
             )}
           </div>
           {viewport.isLoaded && (viewport.series?.instances.length || 0) > 1 && (
@@ -620,6 +653,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
             onUndo={handleUndo}
             onReferenceLinesToggle={referenceLinesAvailable ? handleReferenceLinesToggle : undefined}
             referenceLinesEnabled={referenceLinesEnabled}
+            viewportLinkControls={<ViewportLinkControls viewports={state.viewports} activeViewportId={state.activeViewportId} links={viewportLinks} onToggleLink={toggleViewportLink} />}
             onResetView={resetView}
             onInvertColors={invertColors}
             layout={state.layoutMode}
@@ -668,6 +702,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
             onSeriesSelect={handleSeriesSelect}
             onSeriesDragEnd={() => setDragOverViewportId(null)}
             thumbnails={thumbnails}
+            instanceProgress={instanceProgress}
             isLoadingPriors={isLoadingPriors}
             priorStudiesError={priorStudiesError}
           />}
@@ -682,7 +717,10 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
               {!isMobileViewport && config.mprEnabled && mprAvailable && state.currentStudy && activeViewport.series && (
                 <section className="mpr-reconstruction-panel">
                   <div className="mpr-reconstruction-header"><span className="mpr-reconstruction-badge">Reconstrucciones MPR</span><span>CT/MR con geometría válida</span></div>
-                  <MPRView studyInstanceUID={activeViewport.series.studyInstanceUID || state.currentStudy.studyInstanceUID} series={activeViewport.series} onBack={() => undefined} embedded />
+                  <MPRView studyInstanceUID={activeViewport.series.studyInstanceUID || state.currentStudy.studyInstanceUID}
+                    currentStudyInstanceUID={studyInstanceUID} studyDate={activeStudy?.studyDate}
+                    studyDescription={activeStudy?.studyDescription}
+                    series={activeViewport.series} onBack={() => undefined} embedded />
                 </section>
               )}
             </div>
@@ -740,6 +778,20 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
           >
             <div className="mobile-drawer-header"><strong>Información y herramientas</strong><button type="button" onClick={() => setIsToolsSidebarOpen(false)} aria-label="Cerrar">×</button></div>
             {state.currentStudy && <section className="mobile-secondary-content"><h4>Datos del paciente</h4><PatientInfo study={state.currentStudy} className="mobile-patient-info" includeClinicalDetails /></section>}
+            {canInspectDicomTags && <section className="hanging-tools-section">
+              <h4>Información DICOM</h4>
+              <button type="button" className="hanging-open-btn" disabled={!activeViewport?.isLoaded || !activeViewport.instance || !activeViewport.series}
+                onClick={() => {
+                  if (!activeViewport?.instance || !activeViewport.series || !activeStudy) return;
+                  setDicomTagsTarget({
+                    studyInstanceUID: activeViewport.series.studyInstanceUID || activeStudy.studyInstanceUID,
+                    seriesInstanceUID: activeViewport.series.seriesInstanceUID,
+                    sopInstanceUID: activeViewport.instance.sopInstanceUID,
+                    frameNumber: activeViewport.instance.frameNumber,
+                    description: `Viewport ${mprActive ? 1 : activeViewport.slot + 1} · Serie ${activeViewport.series.seriesNumber} · Imagen ${activeViewport.imageIndex + 1}${activeViewport.instance.frameNumber ? ` · Fotograma ${activeViewport.instance.frameNumber}` : ''}`,
+                  });
+                }}>Ver DICOM tags</button>
+            </section>}
             {state.isLoaded && <MeasurementsPanel
               measurements={measurements}
               currentImageIndex={activeViewport?.imageIndex ?? -1}
@@ -751,6 +803,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
               activePresentationStateUID={activePresentationStateUID}
               onPresentationStateApply={stateToApply => applyPresentationState(stateToApply)}
               onPresentationStateSave={!shareAccess ? handlePresentationStateSave : undefined}
+              onPresentationStateDelete={!shareAccess ? deletePresentationState : undefined}
             />}
             {activeViewport?.instance && <section className="mobile-secondary-content mobile-image-details"><h4>Imagen activa</h4><div className="mobile-technical-info"><div><span>Tamaño:</span><strong>{activeViewport.instance.rows}×{activeViewport.instance.columns}</strong></div><div><span>Bits:</span><strong>{activeViewport.instance.bitsAllocated}</strong></div>{activeViewport.instance.photometricInterpretation && <div><span>Fotometría:</span><strong>{activeViewport.instance.photometricInterpretation}</strong></div>}</div></section>}
             {!shareAccess && <section className="hanging-tools-section"><h4>Presentación</h4><button type="button" className="hanging-open-btn" onClick={() => { setIsToolsSidebarOpen(false); setIsHangingPanelOpen(true); }}>Hanging protocols<small>{activeProtocol ? `${activeProtocol.modality} · ${activeProtocol.layout.toUpperCase()}` : `Manual · ${state.layoutMode.toUpperCase()}`}</small></button></section>}
@@ -791,6 +844,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
             setIsMobileToolsOpen(false);
           } : undefined}
           referenceLinesEnabled={referenceLinesEnabled}
+          viewportLinkControls={<ViewportLinkControls mobile viewports={state.viewports} activeViewportId={state.activeViewportId} links={viewportLinks} onToggleLink={toggleViewportLink} />}
           layout={state.layoutMode}
           onLayoutChange={layout => {
             handleLayoutChange(layout);
@@ -815,6 +869,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess }: DicomView
       </div>}
 
       {!shareAccess && <HangingProtocolsPanel open={isHangingPanelOpen} canEdit={canEditProtocols} personalProtocols={personalProtocols} onClose={() => setIsHangingPanelOpen(false)} onProtocolsChanged={protocols => { appliedStudyRef.current = ''; setPersonalProtocols(protocols); }} onApply={handleProtocolApply} />}
+      {canInspectDicomTags && dicomTagsTarget && <DicomTagsModal target={dicomTagsTarget} onClose={closeDicomTags} />}
     </div>
   );
 }
