@@ -21,13 +21,13 @@ import { isPresentationStateShareEnabled } from '../services/runtimeConfig';
 import { isClinicalImageModality, isSupportedVisualInstance, resolveViewerModality } from '../services/viewerModality';
 import { ViewportWindowLevel } from '../services/viewportWindowLevel';
 import { useInstanceProgress } from './useInstanceProgress';
+import { SeriesPreloader } from '../services/seriesPreloader';
 import type { WindowLevel } from '../types/dicom';
 import {
   createViewportLink, getLinkedImageIndex, reconcileViewportLinks, seriesLinkKey, viewportLinkKey,
   type ViewportLink,
 } from '../services/viewportLinks';
 
-const PRELOAD_RANGE = 6;
 const STACK_NEW_IMAGE = 'CORNERSTONE_STACK_NEW_IMAGE';
 const VOI_MODIFIED = Enums.Events.VOI_MODIFIED;
 const STACK_VIEWPORT_SCROLL = Enums.Events.STACK_VIEWPORT_SCROLL;
@@ -153,7 +153,8 @@ export function useDicomViewer(studyInstanceUID: string) {
   const disabledViewportLinksRef = useRef(new Set<string>());
   const linkedSeriesSignatureRef = useRef('');
   const viewportWindowLevelsRef = useRef(new Map<string, ViewportWindowLevel>());
-  const preloadTimersRef = useRef(new Map<string, number>());
+  const seriesPreloaderRef = useRef(new SeriesPreloader({ load: loadImageToCache, isCached: isImageCached }));
+  const seriesLoadRequestsRef = useRef(new Map<string, symbol>());
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const resizeFrameRef = useRef<number | null>(null);
   const layoutRequestRef = useRef(0);
@@ -361,18 +362,8 @@ export function useDicomViewer(studyInstanceUID: string) {
     else viewportElementsRef.current.delete(viewportId);
   }, []);
 
-  const preloadAdjacentImages = useCallback((viewportId: string, currentIndex: number) => {
-    const previous = preloadTimersRef.current.get(viewportId);
-    if (previous) window.clearTimeout(previous);
-    const timer = window.setTimeout(() => {
-      const imageIds = stacksRef.current.get(viewportId)?.imageIds || [];
-      const start = Math.max(0, currentIndex - PRELOAD_RANGE);
-      const end = Math.min(imageIds.length - 1, currentIndex + PRELOAD_RANGE);
-      for (let index = start; index <= end; index += 1) {
-        if (!isImageCached(imageIds[index])) void loadImageToCache(imageIds[index]).catch(() => undefined);
-      }
-    }, 80);
-    preloadTimersRef.current.set(viewportId, timer);
+  const prioritizeSeriesImages = useCallback((viewportId: string, currentIndex: number) => {
+    seriesPreloaderRef.current.setCenter(viewportId, currentIndex);
   }, []);
 
   const syncLinkedScroll = useCallback((viewportId: string, imageIndex: number) => {
@@ -423,11 +414,11 @@ export function useDicomViewer(studyInstanceUID: string) {
         ? { ...previous, viewports, imageIndex, currentInstance: instance }
         : { ...previous, viewports };
     });
-    preloadAdjacentImages(viewportId, imageIndex);
+    prioritizeSeriesImages(viewportId, imageIndex);
     if (referenceLinesEnabledRef.current && referenceLinesSourceViewportRef.current === viewportId) {
       refreshReferenceLines(viewportId);
     }
-  }, [preloadAdjacentImages, refreshReferenceLines]);
+  }, [prioritizeSeriesImages, refreshReferenceLines]);
 
   const handleImageRendered = useCallback((event: Event) => {
     const viewportId = (event as CustomEvent).detail?.viewportId;
@@ -439,7 +430,8 @@ export function useDicomViewer(studyInstanceUID: string) {
 
   useEffect(() => {
     let disposed = false;
-    const preloadTimers = preloadTimersRef.current;
+    const seriesPreloader = seriesPreloaderRef.current;
+    const seriesLoadRequests = seriesLoadRequestsRef.current;
     const viewportElements = viewportElementsRef.current;
     const viewportWindowLevels = viewportWindowLevelsRef.current;
     void (async () => {
@@ -454,7 +446,8 @@ export function useDicomViewer(studyInstanceUID: string) {
     })();
     return () => {
       disposed = true;
-      for (const timer of preloadTimers.values()) window.clearTimeout(timer);
+      seriesPreloader.stopAll();
+      seriesLoadRequests.clear();
       if (resizeFrameRef.current !== null) window.cancelAnimationFrame(resizeFrameRef.current);
       resizeObserverRef.current?.disconnect();
       for (const element of viewportElements.values()) {
@@ -533,14 +526,20 @@ export function useDicomViewer(studyInstanceUID: string) {
   ) => {
     const engine = renderingEngineRef.current;
     if (!engine) throw new Error('El motor de visualización no está disponible.');
+    const seriesRequest = Symbol();
+    seriesLoadRequestsRef.current.set(viewportId, seriesRequest);
+    seriesPreloaderRef.current.stop(viewportId);
+    const isCurrent = () => seriesLoadRequestsRef.current.get(viewportId) === seriesRequest &&
+      (requestId === undefined || requestId === layoutRequestRef.current);
     const loaded = await fetchSeries(studyUID, series);
-    if (requestId !== undefined && requestId !== layoutRequestRef.current) return;
+    if (!isCurrent()) return;
     const stack: ViewportStack = { ...loaded, imageIndex: 0, ready: false };
     stacksRef.current.set(viewportId, stack);
     const viewport = engine.getViewport(viewportId);
     const windowLevel = chooseWindowLevel(loaded.instances[0]);
     viewportWindowLevelsRef.current.delete(viewportId);
     await viewport.setStack(loaded.imageIds, 0);
+    if (!isCurrent()) return;
     stack.ready = true;
     const viewportWindowLevel = new ViewportWindowLevel(windowLevel, value => updateWindowLevelState(viewportId, value));
     viewportWindowLevelsRef.current.set(viewportId, viewportWindowLevel);
@@ -555,8 +554,8 @@ export function useDicomViewer(studyInstanceUID: string) {
         currentSeries: loaded.series, currentInstance: loaded.instances[0], imageIndex: 0, windowLevel,
       } : {}) };
     });
-    preloadAdjacentImages(viewportId, 0);
-  }, [fetchSeries, preloadAdjacentImages, updateWindowLevelState]);
+    seriesPreloaderRef.current.start(viewportId, loaded.imageIds);
+  }, [fetchSeries, updateWindowLevelState]);
 
   useEffect(() => {
     if (!cornerstoneReady || !layoutVersion || !state.currentStudy) return;
@@ -639,8 +638,8 @@ export function useDicomViewer(studyInstanceUID: string) {
     disabledViewportLinksRef.current.clear();
     publishViewportLinks([]);
     clearViewerAnnotations();
-    for (const timer of preloadTimersRef.current.values()) window.clearTimeout(timer);
-    preloadTimersRef.current.clear();
+    seriesPreloaderRef.current.stopAll();
+    seriesLoadRequestsRef.current.clear();
     purgeMemoryCache();
     layoutRequestRef.current += 1;
     const viewports: ClinicalViewportState[] = assignments.map(assignment => ({
@@ -674,6 +673,8 @@ export function useDicomViewer(studyInstanceUID: string) {
     publishViewportLinks([]);
     setState(previous => ({ ...previous, isLoading: true, isLoaded: false, error: null }));
     setInstanceStudyNotes({});
+    seriesPreloaderRef.current.stopAll();
+    seriesLoadRequestsRef.current.clear();
     progressTracker.reset();
     clearViewerAnnotations(); clearPresentationAnnotations(); setPresentationStates([]); setActivePresentationStateUID(null); purgeMemoryCache();
     void Promise.all([dicomWebService.getStudyByUID(studyInstanceUID), dicomWebService.getStudySeries(studyInstanceUID)])
@@ -801,7 +802,7 @@ export function useDicomViewer(studyInstanceUID: string) {
         ? { ...previous, viewports, imageIndex, currentInstance: instance }
         : { ...previous, viewports };
     });
-    preloadAdjacentImages(viewportId, imageIndex);
+    prioritizeSeriesImages(viewportId, imageIndex);
     syncLinkedScroll(viewportId, imageIndex);
     void viewport.setImageIdIndex(imageIndex).catch(error => {
       setState(previous => ({
@@ -809,7 +810,7 @@ export function useDicomViewer(studyInstanceUID: string) {
         error: error instanceof Error ? error.message : 'No se pudo cambiar de instancia.',
       }));
     });
-  }, [preloadAdjacentImages, state.activeViewportId, syncLinkedScroll]);
+  }, [prioritizeSeriesImages, state.activeViewportId, syncLinkedScroll]);
 
   const selectMeasurement = useCallback((measurement: ViewerMeasurement) => {
     if (measurement.viewportId) selectViewport(measurement.viewportId);

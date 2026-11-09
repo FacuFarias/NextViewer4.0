@@ -97,6 +97,18 @@ en cada reconstrucción MPR. Se superpone en la parte inferior central y no
 intercepta las herramientas del mouse. Tanto el aviso como el marco se dibujan
 sin modificar el tamaño ni la posición del viewport o del canvas.
 
+## Descarga de series
+
+Al seleccionar una serie se muestra primero su imagen inicial y se descargan
+en segundo plano todas sus imágenes y fotogramas, sin necesidad de hacer scroll.
+La cola comparte un máximo de cuatro descargas entre los viewports, prioriza
+las imágenes cercanas a la posición actual y reutiliza solicitudes y caché.
+Los errores se reintentan hasta tres veces. Reemplazar la serie cancela sus
+solicitudes pendientes; cambiar de estudio, layout o cerrar el visor cancela
+todas las pendientes. Las solicitudes ya iniciadas pueden terminar.
+La caché sigue siendo temporal y conserva los límites de memoria de Cornerstone;
+las imágenes desalojadas no provocan un ciclo de descargas en segundo plano.
+
 ## Window/Level por viewport
 
 Los ajustes de Window Width y Window Level, mediante controles, presets o
