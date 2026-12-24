@@ -12,6 +12,7 @@ export const CLINICAL_MOUSE_TOOLS = [
   'EllipticalROI',
   'RectangleROI',
   'Bidirectional',
+  'SplineROI',
   'PlanarFreehandROI',
 ] as const;
 

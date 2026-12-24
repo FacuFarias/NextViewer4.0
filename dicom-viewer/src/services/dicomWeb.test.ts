@@ -28,8 +28,7 @@ describe('Presentation State reload', () => {
     const { dataset } = buildPresentationStateDataset({ studyInstanceUID: '1.2.3', series: [] } as any,
       { sopInstanceUID: '1.2.3.4', sopClassUID: '1.2.840.10008.5.1.4.1.1.1', rows: 128, columns: 128, photometricInterpretation: 'MONOCHROME2' } as any,
       { windowWidth: 256, windowCenter: 128 }, false,
-      [{ metadata: { toolName: 'Length' }, data: { handles: { points: [[10, 20, 0], [30, 40, 0]] } } }],
-      { worldToCanvas: (p: number[]) => p });
+      [{ type: 'POLYLINE', points: [11, 21, 31, 41] }]);
     const dicom = serializePresentationState(dataset);
     const mime = new Blob(['--test-boundary\r\nContent-Type: application/dicom\r\n\r\n', dicom, '\r\n--test-boundary--\r\n']);
     const fetchMock = vi.fn()
@@ -46,14 +45,17 @@ describe('Presentation State reload', () => {
     expect(states[0].authorName).toBe('Autor no registrado');
     expect(states[0].canDelete).toBe(false);
     expect(await states[0].blob!.arrayBuffer()).toEqual(await dicom.arrayBuffer());
-    for (const deleted of [false, true]) {
+    for (const status of [{}, { deleted: true }, { pending: true }, { superseded: true }]) {
+      const hidden = status.deleted || status.pending || status.superseded;
       fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([{ '0020000E': { Value: ['1.2.3.5'] } }])))
-        .mockResolvedValueOnce(new Response(JSON.stringify([{ '00080018': { Value: [dataset.SOPInstanceUID] } }])))
-        .mockResolvedValueOnce(new Response(mime, { headers: { 'Content-Type': 'multipart/related; boundary=test-boundary' } }));
-      vi.mocked(getPresentationStateMetadata).mockResolvedValueOnce([{ sopInstanceUID: dataset.SOPInstanceUID, authorName: 'Alice', canDelete: true, deleted }]);
+        .mockResolvedValueOnce(new Response(JSON.stringify([{ '00080018': { Value: [dataset.SOPInstanceUID] } }])));
+      if (!hidden) fetchMock.mockResolvedValueOnce(new Response(mime, { headers: { 'Content-Type': 'multipart/related; boundary=test-boundary' } }));
+      vi.mocked(getPresentationStateMetadata).mockResolvedValueOnce([{
+        sopInstanceUID: dataset.SOPInstanceUID, authorName: 'Alice', canDelete: true, canUpdate: true, deleted: false, ...status,
+      }]);
       const reloaded = await service.getPresentationStates('1.2.3');
-      expect(reloaded).toHaveLength(deleted ? 0 : 1);
-      if (!deleted) expect(reloaded[0]).toMatchObject({ authorName: 'Alice', canDelete: true });
+      expect(reloaded).toHaveLength(hidden ? 0 : 1);
+      if (!hidden) expect(reloaded[0]).toMatchObject({ authorName: 'Alice', canDelete: true, canUpdate: true });
     }
   });
 });

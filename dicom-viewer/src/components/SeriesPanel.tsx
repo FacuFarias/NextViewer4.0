@@ -8,6 +8,7 @@ interface SeriesPanelProps {
   priorStudies?: DicomStudy[];
   currentSeries: DicomSeries | null;
   onSeriesSelect: (series: DicomSeries) => void;
+  onSeriesContextMenu: (event: React.MouseEvent<HTMLElement>, studyUID: string, series: DicomSeries) => void;
   thumbnails: Record<string, string>;
   instanceProgress: SeriesInstanceProgress;
   isLoadingPriors?: boolean;
@@ -21,9 +22,9 @@ const formatPatientDate = (date: string): string => (
   date?.length === 8 ? `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}` : date
 );
 
-const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSelect' | 'thumbnails' | 'onSeriesDragEnd' | 'instanceProgress'> & {
+const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSelect' | 'onSeriesContextMenu' | 'thumbnails' | 'onSeriesDragEnd' | 'instanceProgress'> & {
   study: DicomStudy;
-}> = ({ study, currentSeries, onSeriesSelect, thumbnails, onSeriesDragEnd, instanceProgress }) => {
+}> = ({ study, currentSeries, onSeriesSelect, onSeriesContextMenu, thumbnails, onSeriesDragEnd, instanceProgress }) => {
   const getModalityIcon = (modality: string): string => {
     const icons: Record<string, string> = {
       CT: '🖥', MR: '🧲', DX: '📸', US: '📡', MG: '🔬', CR: '📷',
@@ -58,6 +59,7 @@ const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSe
               onSeriesDragEnd?.();
             }}
             onClick={() => onSeriesSelect(series)}
+            onContextMenu={event => onSeriesContextMenu(event, study.studyInstanceUID, series)}
             onKeyDown={event => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
@@ -67,6 +69,7 @@ const SeriesItems: React.FC<Pick<SeriesPanelProps, 'currentSeries' | 'onSeriesSe
             role="button"
             tabIndex={0}
             aria-current={isActive ? 'true' : undefined}
+            aria-haspopup="menu"
           >
             <div className="series-thumbnail-container">
               {thumbnails[series.seriesInstanceUID] ? (
@@ -144,6 +147,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
   priorStudies = [],
   currentSeries,
   onSeriesSelect,
+  onSeriesContextMenu,
   thumbnails,
   instanceProgress,
   isLoadingPriors = false,
@@ -207,7 +211,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
                 <span className="study-expand-chevron" aria-hidden="true">{isCurrentStudyExpanded ? '−' : '+'}</span>
               </span>
             </button>
-            {isCurrentStudyExpanded && <SeriesItems study={study} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} instanceProgress={instanceProgress} />}
+            {isCurrentStudyExpanded && <SeriesItems study={study} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} onSeriesContextMenu={onSeriesContextMenu} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} instanceProgress={instanceProgress} />}
           </section>
 
           {(isLoadingPriors || priorStudies.length > 0 || priorStudiesError) && (
@@ -234,7 +238,7 @@ const SeriesPanel: React.FC<SeriesPanelProps> = ({
                   </span>
                   <span className="study-expand-chevron" aria-hidden="true">{isExpanded ? '−' : '+'}</span>
                 </button>
-                {isExpanded && <SeriesItems study={priorStudy} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} instanceProgress={instanceProgress} />}
+                {isExpanded && <SeriesItems study={priorStudy} currentSeries={currentSeries} onSeriesSelect={onSeriesSelect} onSeriesContextMenu={onSeriesContextMenu} thumbnails={thumbnails} onSeriesDragEnd={onSeriesDragEnd} instanceProgress={instanceProgress} />}
               </section>
             );
           })}

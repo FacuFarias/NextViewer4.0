@@ -28,6 +28,12 @@ export interface HangingViewportRule {
   match: SeriesMatchRule;
 }
 
+export interface HangingStage {
+  name: string;
+  layout: HangingLayout;
+  viewportRules: HangingViewportRule[];
+}
+
 export interface HangingProtocol {
   id: string;
   name: string;
@@ -36,6 +42,7 @@ export interface HangingProtocol {
   isActive: boolean;
   source: 'system' | 'user';
   viewportRules: HangingViewportRule[];
+  stages?: HangingStage[];
 }
 
 export interface HangingAssignment {

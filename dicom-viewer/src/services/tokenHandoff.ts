@@ -9,6 +9,13 @@ interface JwtClaims {
   azp?: string;
 }
 
+export interface RelatedImagesContext {
+  requested_accession: string;
+  source_accession: string;
+  study_date: string;
+  study_description: string;
+}
+
 export interface TokenHandoffSession {
   accessToken: string;
   expiresAt: number;
@@ -18,6 +25,7 @@ export interface TokenHandoffSession {
   personalizationExpiresAt?: number;
   personalizationEnabled?: boolean;
   clinicalAccess?: boolean;
+  relatedImages?: RelatedImagesContext;
 }
 
 export interface TokenHandoffResult {
@@ -57,6 +65,8 @@ export async function exchangeHandoffCode(
     personalizationExpiresAt: Math.floor(Date.now() / 1000) + Number(payload.data.viewerExpiresIn || 28800),
     personalizationEnabled: Boolean(payload.data.personalizationEnabled),
     clinicalAccess: payload.data.clinicalAccess === true,
+    relatedImages: payload.data.clinicalAccess === true && payload.data.relatedImages
+      ? payload.data.relatedImages : undefined,
     expiresAt: Math.floor(Date.now() / 1000) + Number(payload.data.expiresIn || 300),
     studyInstanceUID,
     authorizedParty: 'nextris-handoff',

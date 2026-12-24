@@ -50,37 +50,8 @@ export async function downloadSeriesAsZip(
   saveAs(content, `${name}.zip`);
 }
 
-export async function downloadStudyAsZip(
-  study: DicomStudy,
-  onProgress?: (current: number, total: number) => void
-): Promise<void> {
-  const seriesEntries = await Promise.all(study.series.map(async series => ({
-    series,
-    instances: uniqueInstances(await dicomWebService.getSeriesInstances(
-      study.studyInstanceUID,
-      series.seriesInstanceUID
-    )),
-  })));
-  const total = seriesEntries.reduce((sum, entry) => sum + entry.instances.length, 0);
-  const zip = new JSZip();
-  let completed = 0;
-
-  for (const { series, instances } of seriesEntries) {
-    const folderName = `Serie_${series.seriesNumber || 1}_${series.seriesDescription || series.modality}`
-      .replace(/[^a-zA-Z0-9_-]/g, '_');
-    const folder = zip.folder(folderName);
-    if (!folder) continue;
-    for (const instance of instances) {
-      folder.file(
-        `${instance.sopInstanceUID}.dcm`,
-        await fetchDicom(study.studyInstanceUID, series.seriesInstanceUID, instance.sopInstanceUID)
-      );
-      completed += 1;
-      onProgress?.(completed, total);
-    }
-  }
-
-  const content = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+export async function downloadStudyAsZip(study: DicomStudy): Promise<void> {
+  const content = await dicomWebService.retrieveStudyZip(study.studyInstanceUID);
   const patient = (study.patientName || study.patientID || 'estudio').replace(/[^a-zA-Z0-9_-]/g, '_');
   saveAs(content, `${patient}_${study.studyInstanceUID}.zip`);
 }

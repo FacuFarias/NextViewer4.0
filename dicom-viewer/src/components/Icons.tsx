@@ -36,6 +36,13 @@ export const IconLength: React.FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
+export const IconMeasurements: React.FC<{ className?: string }> = ({ className }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="6" width="18" height="12" rx="2" />
+    <path d="M7 6v6m5-6v4m5-4v6" />
+  </svg>
+);
+
 export const IconArrow: React.FC<{ className?: string }> = ({ className }) => (
   <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M5 19L19 5" />

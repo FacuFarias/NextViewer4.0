@@ -10,6 +10,7 @@ export interface PresentationState {
   studyInstanceUID: string;
   seriesInstanceUID: string;
   referencedSopInstanceUID: string;
+  referencedSeriesInstanceUID?: string;
   referencedSopClassUID: string;
   referencedFrameNumber?: number;
   creationDate: string;
@@ -24,4 +25,5 @@ export interface PresentationState {
   blob?: Blob;
   authorName?: string;
   canDelete?: boolean;
+  canUpdate?: boolean;
 }

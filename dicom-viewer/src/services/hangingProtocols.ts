@@ -6,6 +6,7 @@ import {
   type HangingModality,
   type HangingProtocol,
   type HangingViewportRule,
+  type HangingStage,
 } from '../types/hangingProtocol';
 import { getPersonalizationAccessToken } from './tokenHandoff';
 
@@ -132,6 +133,7 @@ function normalizeProtocol(raw: any): HangingProtocol {
     id: String(raw.id), name: String(raw.name), modality: raw.modality,
     layout: raw.layout, isActive: Boolean(raw.isActive), source: 'user',
     viewportRules: Array.isArray(raw.viewportRules) ? raw.viewportRules : [],
+    stages: Array.isArray(raw.stages) ? raw.stages : [],
   };
 }
 
@@ -159,7 +161,7 @@ export async function savePersonalProtocol(protocol: HangingProtocol): Promise<H
     method: creating ? 'POST' : 'PUT',
     body: JSON.stringify({
       name: protocol.name, modality: protocol.modality, layout: protocol.layout,
-      isActive: protocol.isActive, viewportRules: protocol.viewportRules,
+      isActive: protocol.isActive, viewportRules: protocol.viewportRules, stages: protocol.stages || [],
     }),
   }));
 }
@@ -178,4 +180,8 @@ export function layoutSlotCount(layout: HangingLayout): number {
   if (layout === 'mpr') return 1;
   const [rows, columns] = layout.split('x').map(Number);
   return rows * columns;
+}
+
+export function protocolStages(protocol: HangingProtocol): HangingStage[] {
+  return [{ name: 'Etapa 1', layout: protocol.layout, viewportRules: protocol.viewportRules }, ...(protocol.stages || [])];
 }

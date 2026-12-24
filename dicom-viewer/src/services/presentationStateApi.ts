@@ -4,7 +4,10 @@ export interface PresentationStateMetadata {
   sopInstanceUID: string;
   authorName: string;
   canDelete: boolean;
+  canUpdate: boolean;
   deleted: boolean;
+  superseded?: boolean;
+  pending?: boolean;
 }
 
 async function request(studyUID: string, method = 'GET', blob?: Blob, sopUID?: string): Promise<any> {
@@ -26,6 +29,10 @@ export async function getPresentationStateMetadata(studyUID: string): Promise<Pr
 
 export async function storeOwnedPresentationState(studyUID: string, blob: Blob): Promise<PresentationStateMetadata> {
   return request(studyUID, 'POST', blob);
+}
+
+export async function updateOwnedPresentationState(studyUID: string, sopUID: string, blob: Blob): Promise<PresentationStateMetadata> {
+  return request(studyUID, 'PUT', blob, sopUID);
 }
 
 export async function deleteOwnedPresentationState(studyUID: string, sopUID: string): Promise<void> {

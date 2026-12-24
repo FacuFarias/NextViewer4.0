@@ -21,8 +21,8 @@ export function InstanceMarkers({ studyUID, series, progress }: {
   return (
     <div className="instance-markers" role="img"
       aria-label={`${count} instancias: ${count - viewed - downloaded} no descargadas, ${downloaded} descargadas, ${viewed} vistas`}
-      title="Gris: no descargada · Morado: descargada · Verde: vista">
-      <div className="instance-markers-track" style={{ minWidth: count * 3 - 1 }}>
+      title="Contorno gris: no descargada · Tramado violeta: descargada · Verde sólido: vista">
+      <div className="instance-markers-track">
         {Array.from({ length: count }, (_, index) => {
           const entry = entries?.[index];
           const status = entry?.status || 'pending';

@@ -8,13 +8,13 @@ interface DownloadButtonProps {
 }
 
 const DownloadButton: React.FC<DownloadButtonProps> = ({ study, currentSeries }) => {
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [activeDownload, setActiveDownload] = useState<'study' | 'series' | null>(null);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
 
   const handleDownloadSeries = async () => {
     if (!currentSeries) return;
 
-    setIsDownloading(true);
+    setActiveDownload('series');
     setProgress({ current: 0, total: currentSeries.instances.length });
 
     try {
@@ -29,36 +29,49 @@ const DownloadButton: React.FC<DownloadButtonProps> = ({ study, currentSeries })
       console.error('Download failed:', error);
       alert('Error al descargar la serie');
     } finally {
-      setIsDownloading(false);
+      setActiveDownload(null);
       setProgress({ current: 0, total: 0 });
     }
   };
 
   const handleDownloadAll = async () => {
-    setIsDownloading(true);
-    setProgress({ current: 0, total: study.numberOfInstances || 0 });
+    setActiveDownload('study');
     try {
-      await downloadStudyAsZip(study, (current, total) => setProgress({ current, total }));
+      await downloadStudyAsZip(study);
     } catch (error) {
       console.error('Download failed:', error);
       alert('Error al descargar el estudio');
     } finally {
-      setIsDownloading(false);
-      setProgress({ current: 0, total: 0 });
+      setActiveDownload(null);
     }
   };
 
   return (
     <div className="download-section">
       <h4>Descargar</h4>
-      
-      {currentSeries && (
+
+      <button
+        type="button"
+        className="download-btn download-btn-all"
+        onClick={handleDownloadAll}
+        disabled={activeDownload !== null}
+      >
+        {activeDownload === 'study' ? (
+          <>
+            <span className="download-spinner" aria-hidden="true" />
+            <span role="status">Descargando estudio completo…</span>
+          </>
+        ) : 'Estudio completo'}
+      </button>
+
+      {!!currentSeries?.instances.length && (
         <button
+          type="button"
           className="download-btn"
           onClick={handleDownloadSeries}
-          disabled={isDownloading}
+          disabled={activeDownload !== null}
         >
-          {isDownloading ? (
+          {activeDownload === 'series' ? (
             <>
               <span className="download-spinner"></span>
               Descargando... {progress.current}/{progress.total}
@@ -71,24 +84,7 @@ const DownloadButton: React.FC<DownloadButtonProps> = ({ study, currentSeries })
         </button>
       )}
 
-      <button
-        className="download-btn download-btn-all"
-        onClick={handleDownloadAll}
-        disabled={isDownloading}
-      >
-        {isDownloading ? (
-          <>
-            <span className="download-spinner"></span>
-            Descargando... {progress.current}/{progress.total}
-          </>
-        ) : (
-          <>
-            📦 Todo el estudio
-          </>
-        )}
-      </button>
-
-      {isDownloading && (
+      {activeDownload === 'series' && (
         <div className="download-progress">
           <div 
             className="download-progress-bar"

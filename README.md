@@ -97,6 +97,21 @@ en cada reconstrucción MPR. Se superpone en la parte inferior central y no
 intercepta las herramientas del mouse. Tanto el aviso como el marco se dibujan
 sin modificar el tamaño ni la posición del viewport o del canvas.
 
+## Carga progresiva de series
+
+Al mostrar una serie se cargan en segundo plano todas sus instancias y
+fotogramas, sin tener que recorrerla. Se priorizan las imágenes cercanas al
+corte actual y se comparten hasta cuatro cargas simultáneas entre los
+viewports. Los marcadores se actualizan cuando las imágenes llegan a caché;
+una descarga fallida no interrumpe las restantes. Seleccionar de nuevo la
+serie permite reintentar las imágenes que falten.
+
+Al reemplazar una serie, cambiar de estudio o de layout, o cerrar el visor,
+se descartan las cargas pendientes correspondientes. Las peticiones ya
+iniciadas pueden terminar. Se conserva el límite de memoria de Cornerstone:
+las series que lo superen pueden perder imágenes de caché, que se vuelven a
+solicitar al visualizarlas.
+
 ## Window/Level por viewport
 
 Los ajustes de Window Width y Window Level, mediante controles, presets o

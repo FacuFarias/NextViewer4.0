@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useCallback, useState } from 'react';
 import { RenderingEngine, Enums, volumeLoader, cache, setVolumesForViewports } from '@cornerstonejs/core';
 import * as cornerstoneTools from '@cornerstonejs/tools';
 import { DicomSeries } from '../types/dicom';
+import type { ClinicalMouseTool, MouseToolBindings } from '../types/tools';
+import ViewportDisplayOverlay from './ViewportDisplayOverlay';
+import { applyMouseToolBindings, setupToolGroup } from '../services/cornerstone';
 import { dicomWebService } from '../services/dicomWeb';
 import PriorStudyWarning from './PriorStudyWarning';
 
@@ -11,13 +14,19 @@ interface MPRViewProps {
   studyDate?: string;
   studyDescription?: string;
   series: DicomSeries;
+  mouseToolBindings: MouseToolBindings;
+  shiftMouseToolBindings: MouseToolBindings;
+  onToolChange: (tool: ClinicalMouseTool) => void;
+  onViewportSelect: (id: string) => void;
+  selectedViewportId: string | null;
+  showScale: boolean;
   onBack: () => void;
   embedded?: boolean;
 }
 
-const AXIAL_VIEWPORT_ID = 'mpr-axial';
-const SAGITTAL_VIEWPORT_ID = 'mpr-sagittal';
-const CORONAL_VIEWPORT_ID = 'mpr-coronal';
+export const AXIAL_VIEWPORT_ID = 'mpr-axial';
+export const SAGITTAL_VIEWPORT_ID = 'mpr-sagittal';
+export const CORONAL_VIEWPORT_ID = 'mpr-coronal';
 const TOOL_GROUP_ID = 'mpr-tool-group';
 
 type ViewportId = 'axial' | 'sagittal' | 'coronal';
@@ -28,6 +37,12 @@ const MPRView: React.FC<MPRViewProps> = ({
   studyDate,
   studyDescription,
   series,
+  mouseToolBindings,
+  shiftMouseToolBindings,
+  onToolChange,
+  onViewportSelect,
+  selectedViewportId,
+  showScale,
   onBack,
   embedded = false,
 }) => {
@@ -41,7 +56,15 @@ const MPRView: React.FC<MPRViewProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [maximizedViewport, setMaximizedViewport] = useState<ViewportId | null>(null);
-  const [activeTool, setActiveTool] = useState<string>('WindowLevel');
+  const activeTool = mouseToolBindings.primary;
+  const mouseBindingsRef = useRef(mouseToolBindings);
+  const shiftBindingsRef = useRef(shiftMouseToolBindings);
+
+  useEffect(() => {
+    mouseBindingsRef.current = mouseToolBindings;
+    shiftBindingsRef.current = shiftMouseToolBindings;
+    if (toolGroupRef.current) applyMouseToolBindings(toolGroupRef.current, mouseBindingsRef.current, shiftBindingsRef.current);
+  }, [mouseToolBindings, shiftMouseToolBindings]);
 
   const scheduleResize = useCallback(() => {
     if (resizeFrameRef.current !== null) window.cancelAnimationFrame(resizeFrameRef.current);
@@ -61,34 +84,6 @@ const MPRView: React.FC<MPRViewProps> = ({
     }, 100);
   }, []);
 
-  const setActiveAnnotationTool = useCallback((toolName: string) => {
-    if (!toolGroupRef.current) return;
-
-    const {
-      WindowLevelTool,
-      LengthTool,
-      ArrowAnnotateTool,
-      CircleROITool,
-      AngleTool,
-      BidirectionalTool,
-      RectangleROITool,
-    } = cornerstoneTools;
-
-    toolGroupRef.current.setToolPassive(WindowLevelTool.toolName);
-    toolGroupRef.current.setToolPassive(LengthTool.toolName);
-    toolGroupRef.current.setToolPassive(ArrowAnnotateTool.toolName);
-    toolGroupRef.current.setToolPassive(CircleROITool.toolName);
-    toolGroupRef.current.setToolPassive(AngleTool.toolName);
-    toolGroupRef.current.setToolPassive(BidirectionalTool.toolName);
-    toolGroupRef.current.setToolPassive(RectangleROITool.toolName);
-
-    toolGroupRef.current.setToolActive(toolName, {
-      bindings: [{ mouseButton: cornerstoneTools.Enums.MouseBindings.Primary }],
-    });
-
-    setActiveTool(toolName);
-  }, []);
-
   const initMPR = useCallback(async () => {
     if (!axialRef.current || !sagittalRef.current || !coronalRef.current) {
       return;
@@ -98,20 +93,7 @@ const MPRView: React.FC<MPRViewProps> = ({
       setIsLoading(true);
       setError(null);
 
-      const {
-        WindowLevelTool,
-        StackScrollTool,
-        CrosshairsTool,
-        LengthTool,
-        ArrowAnnotateTool,
-        CircleROITool,
-        AngleTool,
-        BidirectionalTool,
-        RectangleROITool,
-        PanTool,
-        ZoomTool,
-        ToolGroupManager,
-      } = cornerstoneTools;
+      const { CrosshairsTool, ToolGroupManager } = cornerstoneTools;
 
       const renderingEngineId = 'mpr-rendering-engine';
       const renderingEngine = new RenderingEngine(renderingEngineId);
@@ -170,48 +152,12 @@ const MPRView: React.FC<MPRViewProps> = ({
       toolGroupRef.current = toolGroup;
 
       if (toolGroup) {
-        toolGroup.addTool(PanTool.toolName);
-        toolGroup.addTool(ZoomTool.toolName);
-        toolGroup.addTool(WindowLevelTool.toolName);
-        toolGroup.addTool(StackScrollTool.toolName);
+        setupToolGroup(toolGroup, [AXIAL_VIEWPORT_ID, SAGITTAL_VIEWPORT_ID, CORONAL_VIEWPORT_ID],
+          renderingEngineId, mouseBindingsRef.current, shiftBindingsRef.current);
         toolGroup.addTool(CrosshairsTool.toolName);
-        toolGroup.addTool(LengthTool.toolName);
-        toolGroup.addTool(ArrowAnnotateTool.toolName);
-        toolGroup.addTool(CircleROITool.toolName);
-        toolGroup.addTool(AngleTool.toolName);
-        toolGroup.addTool(BidirectionalTool.toolName);
-        toolGroup.addTool(RectangleROITool.toolName);
-
-        toolGroup.addViewport(AXIAL_VIEWPORT_ID, renderingEngineId);
-        toolGroup.addViewport(SAGITTAL_VIEWPORT_ID, renderingEngineId);
-        toolGroup.addViewport(CORONAL_VIEWPORT_ID, renderingEngineId);
-
-        toolGroup.setToolActive(WindowLevelTool.toolName, {
-          bindings: [{ mouseButton: cornerstoneTools.Enums.MouseBindings.Primary }],
-        });
-
-        toolGroup.setToolActive(PanTool.toolName, {
-          bindings: [{ mouseButton: cornerstoneTools.Enums.MouseBindings.Secondary }],
-        });
-
-        toolGroup.setToolActive(ZoomTool.toolName, {
-          bindings: [{ mouseButton: cornerstoneTools.Enums.MouseBindings.Auxiliary }],
-        });
-
-        toolGroup.setToolActive(StackScrollTool.toolName, {
-          bindings: [{ mouseButton: cornerstoneTools.Enums.MouseBindings.Wheel }],
-        });
-
         toolGroup.setToolActive(CrosshairsTool.toolName, {
           bindings: [{ mouseButton: cornerstoneTools.Enums.MouseBindings.Primary, modifierKey: cornerstoneTools.Enums.KeyboardBindings.Ctrl }],
         });
-
-        toolGroup.setToolPassive(LengthTool.toolName);
-        toolGroup.setToolPassive(ArrowAnnotateTool.toolName);
-        toolGroup.setToolPassive(CircleROITool.toolName);
-        toolGroup.setToolPassive(AngleTool.toolName);
-        toolGroup.setToolPassive(BidirectionalTool.toolName);
-        toolGroup.setToolPassive(RectangleROITool.toolName);
       }
 
       await setVolumesForViewports(
@@ -273,7 +219,7 @@ const MPRView: React.FC<MPRViewProps> = ({
   }, [scheduleResize]);
 
   const getViewportClass = (viewportId: ViewportId) => {
-    const base = `mpr-viewport-container${studyInstanceUID !== currentStudyInstanceUID ? ' is-prior-study' : ''}`;
+    const base = `mpr-viewport-container${selectedViewportId === `mpr-${viewportId}` ? ' active' : ''}${studyInstanceUID !== currentStudyInstanceUID ? ' is-prior-study' : ''}`;
     if (maximizedViewport === null) return base;
     if (maximizedViewport === viewportId) return `${base} maximized`;
     return `${base} hidden`;
@@ -283,42 +229,54 @@ const MPRView: React.FC<MPRViewProps> = ({
     displayedStudyInstanceUID={studyInstanceUID} studyDate={studyDate} studyDescription={studyDescription} />;
 
   const annotationTools = [
-    { name: 'Length', label: '📏 Longitud', toolName: cornerstoneTools.LengthTool.toolName },
-    { name: 'Arrow', label: '➡️ Flecha', toolName: cornerstoneTools.ArrowAnnotateTool.toolName },
-    { name: 'Circle', label: '⭕ Círculo', toolName: cornerstoneTools.CircleROITool.toolName },
-    { name: 'Angle', label: '📐 Ángulo', toolName: cornerstoneTools.AngleTool.toolName },
-    { name: 'Bidirectional', label: '↔️ Bidireccional', toolName: cornerstoneTools.BidirectionalTool.toolName },
-    { name: 'Rectangle', label: '⬜ Rectángulo', toolName: cornerstoneTools.RectangleROITool.toolName },
-  ];
+    { name: 'Length', label: '📏 Longitud' },
+    { name: 'ArrowAnnotate', label: '➡️ Flecha' },
+    { name: 'CircleROI', label: '⭕ Círculo' },
+    { name: 'Angle', label: '📐 Ángulo' },
+    { name: 'Bidirectional', label: '↔️ Bidireccional' },
+    { name: 'RectangleROI', label: '⬜ Rectángulo' },
+    { name: 'SplineROI', label: 'Polígono' },
+    { name: 'PlanarFreehandROI', label: 'Mano alzada' },
+  ] as const;
+
+  const preventMiddleAutoscroll = (event: React.MouseEvent) => {
+    if (event.button === 1) event.preventDefault();
+  };
 
   const renderViewports = () => (
     <>
-      <div className={getViewportClass('axial')}>
+      <div className={getViewportClass('axial')} onMouseDownCapture={() => onViewportSelect(AXIAL_VIEWPORT_ID)}>
         {renderStudyWarning()}
         <div className="mpr-viewport-label">Axial</div>
         <div
           ref={axialRef}
+          id={AXIAL_VIEWPORT_ID}
           className="mpr-viewport"
           onDoubleClick={() => handleDoubleClick('axial')}
         />
+        {!isLoading && <ViewportDisplayOverlay viewportId={AXIAL_VIEWPORT_ID} showScale={showScale} pixelSpacing={series.instances[0]?.pixelSpacing} />}
       </div>
-      <div className={getViewportClass('sagittal')}>
+      <div className={getViewportClass('sagittal')} onMouseDownCapture={() => onViewportSelect(SAGITTAL_VIEWPORT_ID)}>
         {renderStudyWarning()}
         <div className="mpr-viewport-label">Sagital</div>
         <div
           ref={sagittalRef}
+          id={SAGITTAL_VIEWPORT_ID}
           className="mpr-viewport"
           onDoubleClick={() => handleDoubleClick('sagittal')}
         />
+        {!isLoading && <ViewportDisplayOverlay viewportId={SAGITTAL_VIEWPORT_ID} showScale={showScale} pixelSpacing={series.instances[0]?.pixelSpacing} />}
       </div>
-      <div className={getViewportClass('coronal')}>
+      <div className={getViewportClass('coronal')} onMouseDownCapture={() => onViewportSelect(CORONAL_VIEWPORT_ID)}>
         {renderStudyWarning()}
         <div className="mpr-viewport-label">Coronal</div>
         <div
           ref={coronalRef}
+          id={CORONAL_VIEWPORT_ID}
           className="mpr-viewport"
           onDoubleClick={() => handleDoubleClick('coronal')}
         />
+        {!isLoading && <ViewportDisplayOverlay viewportId={CORONAL_VIEWPORT_ID} showScale={showScale} pixelSpacing={series.instances[0]?.pixelSpacing} />}
       </div>
     </>
   );
@@ -327,7 +285,7 @@ const MPRView: React.FC<MPRViewProps> = ({
     <div className="mpr-annotation-toolbar">
       <button
         className={`annotation-tool-btn ${activeTool === 'WindowLevel' ? 'active' : ''}`}
-        onClick={() => setActiveAnnotationTool('WindowLevel')}
+        onClick={() => onToolChange('WindowLevel')}
         title="Window/Level"
       >
         🖱️ W/L
@@ -335,8 +293,8 @@ const MPRView: React.FC<MPRViewProps> = ({
       {annotationTools.map(tool => (
         <button
           key={tool.name}
-          className={`annotation-tool-btn ${activeTool === tool.toolName ? 'active' : ''}`}
-          onClick={() => setActiveAnnotationTool(tool.toolName)}
+          className={`annotation-tool-btn ${activeTool === tool.name ? 'active' : ''}`}
+          onClick={() => onToolChange(tool.name)}
           title={tool.name}
         >
           {tool.label}
@@ -363,14 +321,14 @@ const MPRView: React.FC<MPRViewProps> = ({
 
         {renderAnnotationToolbar()}
 
-        <div className={`mpr-grid ${maximizedViewport ? 'single-viewport' : ''}`}>
+        <div className={`mpr-grid ${maximizedViewport ? 'single-viewport' : ''}`} onMouseDownCapture={preventMiddleAutoscroll}>
           {renderViewports()}
         </div>
 
         <div className="mpr-tools-info">
           <span>🖱 Izq: {activeTool === 'WindowLevel' ? 'Window/Level' : 'Anotación'}</span>
-          <span>🖱 Der: Pan</span>
-          <span>🖱 Medio: Zoom</span>
+          <span>🖱 Der: {mouseToolBindings.secondary}</span>
+          <span>🖱 Medio: {mouseToolBindings.auxiliary}</span>
           <span>🔄 Rueda: Scroll</span>
           <span>🖱 Ctrl+Izq: Crosshair</span>
           <span>🖱 Doble click: Maximizar/Restaurar</span>
@@ -404,14 +362,14 @@ const MPRView: React.FC<MPRViewProps> = ({
 
       {renderAnnotationToolbar()}
 
-      <div className={`mpr-grid ${maximizedViewport ? 'single-viewport' : ''}`}>
+      <div className={`mpr-grid ${maximizedViewport ? 'single-viewport' : ''}`} onMouseDownCapture={preventMiddleAutoscroll}>
         {renderViewports()}
       </div>
 
       <div className="mpr-tools-info">
         <span>🖱 Izq: {activeTool === 'WindowLevel' ? 'Window/Level' : 'Anotación'}</span>
-        <span>🖱 Der: Pan</span>
-        <span>🖱 Medio: Zoom</span>
+        <span>🖱 Der: {mouseToolBindings.secondary}</span>
+        <span>🖱 Medio: {mouseToolBindings.auxiliary}</span>
         <span>🔄 Rueda: Scroll</span>
         <span>🖱 Ctrl+Izq: Crosshair</span>
         <span>🖱 Doble click: Maximizar/Restaurar</span>

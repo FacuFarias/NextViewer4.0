@@ -25,6 +25,7 @@ const CLINICAL_TOOL_CLASSES = [
   cornerstoneTools.ProbeTool,
   cornerstoneTools.BidirectionalTool,
   cornerstoneTools.RectangleROITool,
+  cornerstoneTools.SplineROITool,
   cornerstoneTools.PlanarFreehandROITool,
 ];
 
@@ -84,6 +85,11 @@ export function undoClinicalAction(): boolean {
   return true;
 }
 
+export function redoClinicalAction(): void {
+  const history = utilities.HistoryMemo.DefaultHistoryMemo;
+  if (history.canRedo) history.redo();
+}
+
 export function purgeMemoryCache(): void {
   cache.purgeCache();
 }
@@ -91,6 +97,7 @@ export function purgeMemoryCache(): void {
 export function registerTools(): void {
   if (toolsRegistered) return;
   for (const tool of CLINICAL_TOOL_CLASSES) cornerstoneTools.addTool(tool);
+  cornerstoneTools.addTool(cornerstoneTools.CrosshairsTool);
   toolsRegistered = true;
 }
 
@@ -106,7 +113,7 @@ export function createToolGroup(id: string): any {
 export function applyMouseToolBindings(
   toolGroup: any,
   bindings: MouseToolBindings,
-  shiftBindings: MouseToolBindings = DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
+  shiftBindings: Partial<MouseToolBindings> = DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
 ): void {
   const mouseButtons = cornerstoneTools.Enums.MouseBindings;
   const shiftKey = cornerstoneTools.Enums.KeyboardBindings.Shift;
@@ -154,9 +161,13 @@ export function setupToolGroup(
   viewportIds: string | string[],
   renderingEngineId?: string,
   mouseToolBindings: MouseToolBindings = DEFAULT_MOUSE_TOOL_BINDINGS,
-  shiftMouseToolBindings: MouseToolBindings = DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
+  shiftMouseToolBindings: Partial<MouseToolBindings> = DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
 ): void {
   for (const tool of CLINICAL_TOOL_CLASSES) toolGroup.addTool(tool.toolName);
+  toolGroup.setToolConfiguration(cornerstoneTools.SplineROITool.toolName, { spline: { ...toolGroup.getToolInstance(cornerstoneTools.SplineROITool.toolName).configuration.spline, type: cornerstoneTools.SplineROITool.SplineTypes.Linear } });
+  // LengthTool registers its own Z/Y bindings. Route undo and redo through the
+  // viewer shortcut configuration so reassigning them also changes the canvas.
+  toolGroup.setToolConfiguration(cornerstoneTools.LengthTool.toolName, { actions: {} });
   for (const viewportId of Array.isArray(viewportIds) ? viewportIds : [viewportIds]) {
     if (renderingEngineId) toolGroup.addViewport(viewportId, renderingEngineId);
     else toolGroup.addViewport(viewportId);

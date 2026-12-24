@@ -9,6 +9,7 @@ import type { PresentationState } from '../types/presentationState';
 import { getPresentationStateMetadata, storeOwnedPresentationState } from './presentationStateApi';
 import { normalizeStudyNotes } from './studyNotes';
 import type { DicomDataset } from '../types/dicomTags';
+import { parseKeyObjectSelection, type KeyImage } from './keyImages';
 
 function value(item: Record<string, any>, tag: string): any {
   return item[tag]?.Value?.[0];
@@ -135,17 +136,23 @@ export default class DicomWebService {
     return response.json();
   }
 
-  private async fetchDicom(url: string): Promise<ArrayBuffer> {
+  private async fetchDicom(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
     const response = await fetch(url, {
       headers: await this.getRequestHeaders('multipart/related; type="application/dicom"'),
-      cache: 'no-store',
+      cache: 'no-store', signal,
     });
     if (!response.ok) throw new Error(`DICOMweb respondió ${response.status} ${response.statusText}`);
     const buffer = await response.arrayBuffer();
     return extractDicomPart(buffer, response.headers.get('Content-Type') || '');
   }
 
-  async getPresentationStates(studyInstanceUID: string): Promise<PresentationState[]> {
+  async retrieveDicomInstance(studyUID: string, seriesUID: string, sopUID: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+    return this.fetchDicom(`${this.config.baseUrl}/studies/${encodeURIComponent(studyUID)}/series/${encodeURIComponent(seriesUID)}/instances/${encodeURIComponent(sopUID)}`, signal);
+  }
+
+  async getPresentationStates(studyInstanceUID: string, includeOwnership = true): Promise<PresentationState[]> {
+    const metadata = includeOwnership ? await getPresentationStateMetadata(studyInstanceUID).catch(() => []) : [];
+    const byUID = new Map(metadata.map(item => [item.sopInstanceUID, item] as const));
     const seriesParams = new URLSearchParams({ Modality: 'PR', limit: '200' });
     const seriesData = await this.fetchJson<Record<string, any>[]>(
       `${this.config.baseUrl}/studies/${encodeURIComponent(studyInstanceUID)}/series?${seriesParams}`
@@ -160,26 +167,47 @@ export default class DicomWebService {
       for (const item of instances) {
         const sopUID = value(item, '00080018');
         if (!sopUID) continue;
+        const owner = byUID.get(sopUID);
+        if (owner?.deleted || owner?.superseded || owner?.pending) continue;
         try {
           const buffer = await this.fetchDicom(
             `${this.config.baseUrl}/studies/${encodeURIComponent(studyInstanceUID)}/series/${encodeURIComponent(seriesUID)}/instances/${encodeURIComponent(sopUID)}`
           );
           const state = parsePresentationState(buffer);
           state.blob = new Blob([buffer], { type: 'application/dicom' });
+          state.authorName = owner?.authorName || 'Autor no registrado';
+          state.canDelete = owner?.canDelete === true;
+          state.canUpdate = owner?.canUpdate === true;
           states.push(state);
         } catch {
           // Ignore malformed PR instances and keep the remaining study usable.
         }
       }
     }
-    const metadata = await getPresentationStateMetadata(studyInstanceUID).catch(() => []);
-    const byUID = new Map(metadata.map(item => [item.sopInstanceUID, item] as const));
-    for (const state of states) {
-      const owner = byUID.get(state.sopInstanceUID);
-      state.authorName = owner?.authorName || 'Autor no registrado';
-      state.canDelete = owner?.canDelete === true;
+    return states.sort((left, right) => `${right.creationDate}${right.creationTime}`.localeCompare(`${left.creationDate}${left.creationTime}`));
+  }
+
+  async getPacsKeyImages(studyUID: string, signal: AbortSignal): Promise<KeyImage[]> {
+    const studyUrl = `${this.config.baseUrl}/studies/${encodeURIComponent(studyUID)}`;
+    const series = await this.fetchJson<DicomDataset[]>(`${studyUrl}/series?Modality=KO`, signal);
+    const result: KeyImage[] = [];
+    for (const entry of series) {
+      const seriesUID = value(entry, '0020000E');
+      if (!seriesUID) continue;
+      const instances = await this.fetchJson<DicomDataset[]>(
+        `${studyUrl}/series/${encodeURIComponent(seriesUID)}/instances`, signal,
+      );
+      for (const instance of instances) {
+        const sopUID = value(instance, '00080018');
+        if (!sopUID) continue;
+        const metadata = await this.getRawInstanceMetadata(studyUID, seriesUID, sopUID, signal).catch(error => {
+          signal.throwIfAborted();
+          console.warn('No se pudo leer un documento de selección DICOM.', error);
+        });
+        if (metadata) result.push(...parseKeyObjectSelection(metadata, studyUID));
+      }
     }
-    return states.filter(state => !byUID.get(state.sopInstanceUID)?.deleted).sort((left, right) => `${right.creationDate}${right.creationTime}`.localeCompare(`${left.creationDate}${left.creationTime}`));
+    return result;
   }
 
   async storePresentationState(studyInstanceUID: string, blob: Blob) {
@@ -216,6 +244,25 @@ export default class DicomWebService {
     return studies.find(study => study.studyInstanceUID === studyInstanceUID) || null;
   }
 
+  async retrieveStudyZip(studyInstanceUID: string): Promise<Blob> {
+    const accept = 'application/zip';
+    const params = new URLSearchParams({ accept });
+    const response = await fetch(
+      `${this.config.baseUrl}/studies/${encodeURIComponent(studyInstanceUID)}?${params}`,
+      { headers: await this.getRequestHeaders(accept), cache: 'no-store' },
+    );
+    if (response.status !== 200) {
+      throw new Error(`No se pudo descargar el estudio: HTTP ${response.status}.`);
+    }
+
+    const archive = await response.blob();
+    const signature = new Uint8Array(await archive.slice(0, 4).arrayBuffer());
+    if (signature[0] !== 0x50 || signature[1] !== 0x4b || signature[2] !== 3 || signature[3] !== 4) {
+      throw new Error('El PACS no devolvió un archivo ZIP con instancias DICOM.');
+    }
+    return archive;
+  }
+
   async getStudySeries(studyInstanceUID: string): Promise<DicomSeries[]> {
     const params = new URLSearchParams();
     for (const tag of [
@@ -240,7 +287,7 @@ export default class DicomWebService {
     }));
   }
 
-  async getSeriesInstances(studyInstanceUID: string, seriesInstanceUID: string): Promise<DicomInstance[]> {
+  async getSeriesInstances(studyInstanceUID: string, seriesInstanceUID: string, signal?: AbortSignal): Promise<DicomInstance[]> {
     const params = new URLSearchParams();
     for (const tag of [
       '00080016', '00080060', '00200011', '00200013', '00200032', '00200037',
@@ -253,7 +300,7 @@ export default class DicomWebService {
 
     const data = await this.fetchJson<Record<string, any>[]>(
       `${this.config.baseUrl}/studies/${encodeURIComponent(studyInstanceUID)}` +
-      `/series/${encodeURIComponent(seriesInstanceUID)}/instances?${params}`
+      `/series/${encodeURIComponent(seriesInstanceUID)}/instances?${params}`, signal,
     );
     return data.map(item => ({
       sopInstanceUID: value(item, '00080018') || '',
@@ -291,10 +338,10 @@ export default class DicomWebService {
     return dataset;
   }
 
-  async getSeriesMetadata(studyInstanceUID: string, seriesInstanceUID: string): Promise<Partial<DicomInstance>[]> {
+  async getSeriesMetadata(studyInstanceUID: string, seriesInstanceUID: string, signal?: AbortSignal): Promise<Partial<DicomInstance>[]> {
     const url = `${this.config.baseUrl}/studies/${encodeURIComponent(studyInstanceUID)}` +
       `/series/${encodeURIComponent(seriesInstanceUID)}/metadata`;
-    const data = await this.fetchJson<Record<string, any>[]>(url);
+    const data = await this.fetchJson<Record<string, any>[]>(url, signal);
     return (Array.isArray(data) ? data : [data]).filter(Boolean).map(parseDicomInstanceMetadata);
   }
 

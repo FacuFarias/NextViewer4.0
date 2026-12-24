@@ -17,6 +17,8 @@ import {
   parseHandoffCode,
   parseTokenHandoff,
   storeTokenHandoff,
+  getTokenHandoff,
+  type RelatedImagesContext,
 } from './services/tokenHandoff';
 import './App.css';
 
@@ -36,6 +38,7 @@ function ViewerRoute() {
   const location = useLocation();
   const [ready, setReady] = useState(false);
   const [clinicalAccess, setClinicalAccess] = useState(false);
+  const [relatedImages, setRelatedImages] = useState<RelatedImagesContext>();
   const [authError, setAuthError] = useState<string | null>(null);
   const parsed = useMemo(
     () => parseViewerRequest(location.search, pathStudyInstanceUID),
@@ -62,6 +65,8 @@ function ViewerRoute() {
         const clinical = !isShare && await hasClinicalAccess();
         if (!cancelled) {
           setClinicalAccess(clinical);
+          setRelatedImages(clinical && !isShare
+            ? getTokenHandoff(parsed.request.studyInstanceUID)?.relatedImages : undefined);
           setReady(true);
         }
       } catch (error) {
@@ -85,6 +90,7 @@ function ViewerRoute() {
       studyInstanceUID={parsed.request.studyInstanceUID}
       shareAccess={parsed.request.source === 'share'}
       clinicalAccess={clinicalAccess}
+      relatedImages={clinicalAccess && parsed.request.source !== 'share' ? relatedImages : undefined}
     />
   );
 }

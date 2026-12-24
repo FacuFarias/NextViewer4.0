@@ -3,6 +3,7 @@ import { WindowLevel } from '../types/dicom';
 import type { GridLayout, HangingLayout } from '../types/hangingProtocol';
 import type { ClinicalMouseTool, ConfigurableMouseButton, MouseToolBindings } from '../types/tools';
 import { getConfig } from '../services/config';
+import { defaultWindowPresets, ADDITIONAL_WINDOW_PRESETS, type WindowPreset } from '../services/windowLevelPresets';
 import {
   IconWindowLevel,
   IconPan,
@@ -22,7 +23,6 @@ import {
   IconUndo,
   IconReferenceLines,
   IconInvert,
-  IconSettings,
 } from './Icons';
 
 const GRID_LAYOUTS: GridLayout[] = [
@@ -127,29 +127,9 @@ interface ToolbarProps {
   onMouseToolChange?: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;
   shiftMouseToolBindings?: MouseToolBindings;
   onShiftMouseToolChange?: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;
+  mouseBindingsDisabled?: boolean;
+  windowPresets?: WindowPreset[];
 }
-
-interface WindowPreset {
-  name: string;
-  width: number;
-  center: number;
-  modalities: string[];
-}
-
-const WINDOW_PRESETS: WindowPreset[] = [
-  { name: 'Abdomen', width: 400, center: 40, modalities: ['CT'] },
-  { name: 'Hueso', width: 2000, center: 300, modalities: ['CT'] },
-  { name: 'Pulmón', width: 1500, center: -600, modalities: ['CT'] },
-  { name: 'Cerebro', width: 80, center: 40, modalities: ['CT', 'MR'] },
-  { name: 'Subdural', width: 200, center: 75, modalities: ['CT'] },
-  { name: 'Hematoma', width: 200, center: 50, modalities: ['CT'] },
-  { name: 'Tejido blando', width: 400, center: 40, modalities: ['CT', 'MR'] },
-  { name: 'Rodilla MR', width: 2000, center: 1000, modalities: ['MR'] },
-  { name: 'Cerebro MR', width: 800, center: 400, modalities: ['MR'] },
-  { name: 'Tórax RX', width: 2500, center: 500, modalities: ['DX', 'CR'] },
-  { name: 'Mamografía', width: 4000, center: 2000, modalities: ['MG'] },
-  { name: 'Genérico', width: 4096, center: 2048, modalities: [] },
-];
 
 interface ClinicalToolOption {
   name: ClinicalMouseTool;
@@ -175,6 +155,7 @@ const ANNOTATION_TOOLS: ClinicalToolOption[] = [
   { name: 'RectangleROI', Icon: IconRectangle, title: 'Rectángulo', shortTitle: 'Rectángulo' },
   { name: 'EllipticalROI', Icon: IconEllipse, title: 'ROI elíptica', shortTitle: 'Elipse' },
   { name: 'Probe', Icon: IconProbe, title: 'Sonda de valores', shortTitle: 'Sonda' },
+  { name: 'SplineROI', Icon: IconFreehand, title: 'Polígono', shortTitle: 'Polígono' },
   { name: 'PlanarFreehandROI', Icon: IconFreehand, title: 'ROI a mano alzada', shortTitle: 'Mano alzada' },
 ];
 
@@ -347,23 +328,23 @@ export const AnnotationToolbar: React.FC<{
   onResetView?: () => void;
   onInvertColors?: () => void;
   onUndo?: () => void;
+  undoShortcut?: string;
   onReferenceLinesToggle?: () => void;
   referenceLinesEnabled?: boolean;
   viewportLinkControls?: React.ReactNode;
   layout?: HangingLayout;
   onLayoutChange?: (layout: GridLayout) => void;
-  toolsSidebarOpen?: boolean;
-  onToolsToggle?: () => void;
+  children?: React.ReactNode;
   mouseToolBindings?: MouseToolBindings;
   onMouseToolChange?: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;
   shiftMouseToolBindings?: MouseToolBindings;
   onShiftMouseToolChange?: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;
   mobile?: boolean;
 }> = ({
-  activeTool = 'WindowLevel', onToolChange, onResetView, onInvertColors, onUndo,
+  activeTool = 'WindowLevel', onToolChange, onResetView, onInvertColors, onUndo, undoShortcut,
   onReferenceLinesToggle, referenceLinesEnabled = false,
   viewportLinkControls,
-  layout, onLayoutChange, toolsSidebarOpen = false, onToolsToggle,
+  layout, onLayoutChange, children,
   mouseToolBindings, onMouseToolChange,
   shiftMouseToolBindings, onShiftMouseToolChange,
   mobile = false,
@@ -444,7 +425,7 @@ export const AnnotationToolbar: React.FC<{
 
       <div className="toolbar-divider" aria-hidden="true" />
       <div className="toolbar-group toolbar-action-group" role="group" aria-label="Acciones de visualización">
-        <button type="button" className="annotation-icon-btn" onClick={onUndo} title="Deshacer (Ctrl+Z)" aria-label="Deshacer última acción">
+        <button type="button" className="annotation-icon-btn" onClick={onUndo} title={undoShortcut ? `Deshacer (${undoShortcut})` : 'Deshacer'} aria-label="Deshacer última acción">
           <IconUndo className="annotation-icon" />
         </button>
         <button type="button" className="toolbar-action-btn" onClick={onInvertColors} title="Invertir colores" aria-label="Invertir colores">
@@ -480,17 +461,7 @@ export const AnnotationToolbar: React.FC<{
         <LayoutSelector layout={layout} onLayoutChange={onLayoutChange} />
       </>}
 
-      {onToolsToggle && <button
-          type="button"
-          className={`annotation-icon-btn tools-sidebar-toolbar-toggle${toolsSidebarOpen ? ' active' : ''}`}
-          onClick={onToolsToggle}
-          title="Abrir configuración y herramientas secundarias"
-          aria-label="Abrir configuración y herramientas secundarias"
-          aria-controls="clinical-tools-sidebar"
-          aria-expanded={toolsSidebarOpen}
-        >
-          <IconSettings className="annotation-icon" />
-        </button>}
+      {children}
     </div>
   );
 };
@@ -503,11 +474,13 @@ const Toolbar: React.FC<ToolbarProps> = ({
   onMouseToolChange,
   shiftMouseToolBindings,
   onShiftMouseToolChange,
+  mouseBindingsDisabled = false,
+  windowPresets = defaultWindowPresets(),
 }) => {
   const [showPresets, setShowPresets] = useState(false);
   const config = getConfig();
 
-  const filteredPresets = WINDOW_PRESETS.filter(preset => 
+  const filteredPresets = [...windowPresets, ...ADDITIONAL_WINDOW_PRESETS].filter(preset =>
     preset.modalities.length === 0 || 
     !modality || 
     preset.modalities.includes(modality)
@@ -611,6 +584,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
               <span>{label}</span>
             </span>
             <select
+              disabled={mouseBindingsDisabled}
               value={mouseToolBindings[value]}
               onChange={event => onMouseToolChange(value, event.target.value as ClinicalMouseTool)}
               aria-label={`Herramienta para ${label.toLowerCase()}`}
@@ -629,6 +603,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
                 <span>Shift + {label.toLowerCase()}</span>
               </span>
               <select
+                disabled={mouseBindingsDisabled}
                 value={shiftMouseToolBindings[value]}
                 onChange={event => onShiftMouseToolChange(value, event.target.value as ClinicalMouseTool)}
                 aria-label={`Herramienta para Shift y ${label.toLowerCase()}`}

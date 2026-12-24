@@ -1,41 +1,65 @@
+import { getRenderingEngine, VolumeViewport, utilities as cornerstoneUtilities, type Viewport } from '@cornerstonejs/core';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DicomSeries, DicomStudy } from '../types/dicom';
+import type { ClinicalViewportState, DicomSeries, DicomStudy } from '../types/dicom';
 import type { GridLayout, HangingAssignment, HangingProtocol } from '../types/hangingProtocol';
-import type { ClinicalMouseTool } from '../types/tools';
+import { CLINICAL_MOUSE_TOOLS, type ClinicalMouseTool } from '../types/tools';
+import type { PresentationState } from '../types/presentationState';
 import { dicomWebService } from '../services/dicomWeb';
+import { downloadSeriesAsZip } from '../services/download';
+import { firstKeyImageIndex, listViewerKeyImages, markViewerKeyImage, matchesImage, type KeyImage } from '../services/keyImages';
 import { getConfig } from '../services/config';
 import { selectPriorStudies } from '../services/priorStudies';
 import { getViewportStudyNotes } from '../services/studyNotes';
 import { isClinicalImageModality, isSeriesMprCapable, resolveViewerModality } from '../services/viewerModality';
 import {
-  assignSeries, layoutSlotCount, listPersonalProtocols, resolvePrimaryModality, selectHangingProtocol,
+  assignSeries, layoutSlotCount, listPersonalProtocols, protocolStages, resolvePrimaryModality, selectHangingProtocol,
 } from '../services/hangingProtocols';
-import { hasPersonalizationAccess } from '../services/tokenHandoff';
+import { hasPersonalizationAccess, type RelatedImagesContext } from '../services/tokenHandoff';
+import SameDayImagesWarning from './SameDayImagesWarning';
 import { useDicomViewer } from '../hooks/useDicomViewer';
 import DicomOverlay from './DicomOverlay';
 import PriorStudyWarning from './PriorStudyWarning';
 import ViewportLinkControls from './ViewportLinkControls';
-import DicomTagsModal from './DicomTagsModal';
+import DicomTagsPanel from './DicomTagsPanel';
 import type { DicomTagsTarget } from '../types/dicomTags';
 import DownloadButton from './DownloadButton';
 import HangingProtocolsPanel from './HangingProtocolsPanel';
-import { IconMPR } from './Icons';
-import MPRView from './MPRView';
+import { IconMeasurements, IconMPR, IconSettings } from './Icons';
+import MPRView, { AXIAL_VIEWPORT_ID, SAGITTAL_VIEWPORT_ID, CORONAL_VIEWPORT_ID } from './MPRView';
+import ViewportDisplayOverlay from './ViewportDisplayOverlay';
+import ViewerAuxiliaryDialog, { type AuxiliaryDialogKind } from './ViewerAuxiliaryDialog';
+import WindowPresetSettingsPanel from './WindowPresetSettingsPanel';
+import { applyCameraAction, resetViewportCamera, type CameraAction } from '../services/viewportActions';
+import { cornerstoneTools } from '../services/cornerstone';
+import { useCinePlayback } from '../hooks/useCinePlayback';
 import MeasurementsPanel from './MeasurementsPanel';
 import ResizeHandle from './ResizeHandle';
 import SeriesPanel, { PatientInfo, SERIES_DRAG_MIME } from './SeriesPanel';
 import Toolbar, { AnnotationToolbar } from './Toolbar';
+import ViewerSettingsModal, { type SettingsTabId } from './ViewerSettingsModal';
+import ShortcutSettingsPanel from './ShortcutSettingsPanel';
+import { useViewerPreferences } from '../hooks/useViewerPreferences';
+import {
+  findShortcutAction, formatShortcutKeys, shortcutFromEvent, PRESET_SHORTCUTS, type ShortcutAction,
+} from '../services/keyboardShortcuts';
+import ViewerContextMenu, { type MenuPosition } from './ViewerContextMenu';
 
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 500;
 const MOBILE_VIEWER_QUERY = '(max-width: 900px)';
 
-interface DicomViewerProps { studyInstanceUID: string; shareAccess: boolean; clinicalAccess: boolean }
+interface DicomViewerProps {
+  studyInstanceUID: string;
+  shareAccess: boolean;
+  clinicalAccess: boolean;
+  relatedImages?: RelatedImagesContext;
+}
 
 interface LayoutSnapshot {
   layout: HangingProtocol['layout'];
   assignments: HangingAssignment[];
   activeProtocol: HangingProtocol | null;
+  stageIndex: number;
   columnRatios: number[];
   rowRatios: number[];
 }
@@ -51,6 +75,20 @@ interface ViewportGridPosition {
 }
 
 type DividerAxis = 'column' | 'row';
+
+type ContextMenuTarget = MenuPosition & (
+  | { kind: 'series'; studyUID: string; series: DicomSeries }
+  | { kind: 'image'; studyUID: string; image: KeyImage }
+);
+
+function menuPosition(event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>): MenuPosition {
+  const bounds = event.currentTarget.getBoundingClientRect();
+  return {
+    x: ('clientX' in event && event.clientX) || bounds.left + 12,
+    y: ('clientY' in event && event.clientY) || bounds.top + 12,
+    trigger: event.currentTarget,
+  };
+}
 
 function getLayoutDimensions(layout: string): LayoutDimensions {
   if (layout === 'mpr') return { rows: 1, columns: 1 };
@@ -76,14 +114,15 @@ function buildTrackTemplate(ratios: number[]): string {
   ]).join(' ');
 }
 
-export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAccess }: DicomViewerProps) {
+export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAccess, relatedImages }: DicomViewerProps) {
   const {
     state, instanceStudyNotes, instanceProgress, registerViewportElement, applyProtocolLayout, loadSeries, selectViewport,
-    setWindowLevel, resetView, invertColors, mouseToolBindings, setMouseToolBinding,
-    shiftMouseToolBindings, setShiftMouseToolBinding,
-    setImageIndex, undoLastAnnotation, referenceLinesEnabled, setReferenceLinesEnabled,
-    measurements, selectMeasurement, removeMeasurement, presentationStates,
-    activePresentationStateUID, applyPresentationState, savePresentationState, deletePresentationState,
+    getSeriesWithInstances, addPresentationStates, getDisplayedViewportInstance,
+    setWindowLevel, resetWindowLevel, resetView, invertColors, getRenderViewport, clearImageAnnotations, mouseToolBindings, setMouseToolBinding,
+    shiftMouseToolBindings, setShiftMouseToolBinding, applyMousePreferences,
+    setImageIndex, undoLastAnnotation, redoLastAnnotation, referenceLinesEnabled, setReferenceLinesEnabled,
+    measurements, completedMeasurementUID, selectMeasurement, removeMeasurement, removeSelectedMeasurements, presentationStates,
+    activePresentationStateUID, applyPresentationState, savePresentationState, deletePresentationState, isSavingPresentationState,
     viewportLinks, toggleViewportLink,
   } = useDicomViewer(studyInstanceUID);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
@@ -92,18 +131,36 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
   const [priorStudiesError, setPriorStudiesError] = useState<string | null>(null);
   const [leftSidebarWidth, setLeftSidebarWidth] = useState(280);
   const [rightSidebarWidth, setRightSidebarWidth] = useState(240);
-  const [isToolsSidebarOpen, setIsToolsSidebarOpen] = useState(false);
+  const [isMeasurementsOpen, setIsMeasurementsOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isMobileToolsOpen, setIsMobileToolsOpen] = useState(false);
-  const [isHangingPanelOpen, setIsHangingPanelOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [personalProtocols, setPersonalProtocols] = useState<HangingProtocol[]>([]);
   const [protocolsReady, setProtocolsReady] = useState(false);
   const [activeProtocol, setActiveProtocol] = useState<HangingProtocol | null>(null);
+  const [stageIndex, setStageIndex] = useState(0);
   const [layoutHistory, setLayoutHistory] = useState<LayoutSnapshot[]>([]);
   const [dragOverViewportId, setDragOverViewportId] = useState<string | null>(null);
   const [showOverlays, setShowOverlays] = useState(true);
-  const [dicomTagsTarget, setDicomTagsTarget] = useState<DicomTagsTarget | null>(null);
-  const closeDicomTags = useCallback(() => setDicomTagsTarget(null), []);
-  useEffect(() => setDicomTagsTarget(null), [studyInstanceUID]);
+  const [showAnnotations, setShowAnnotations] = useState(true);
+  const [showScale, setShowScale] = useState(false);
+  const [alternateToolset, setAlternateToolset] = useState(false);
+  const [focusedMprViewport, setFocusedMprViewport] = useState<string | null>(null);
+  const [auxiliaryDialog, setAuxiliaryDialog] = useState<AuxiliaryDialogKind | null>(null);
+  const [downloadShortcutOpen, setDownloadShortcutOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuTarget | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const [keyImagesByStudy, setKeyImagesByStudy] = useState<Record<string, KeyImage[]>>({});
+  const imageMarkerScope = useRef<{ controller: AbortController; requested: Set<string> } | null>(null);
+  const rightClickGesture = useRef<{ pointerId: number; viewportId: string; x: number; y: number; dragged: boolean } | null>(null);
+  const downloadingSeries = useRef(false);
+  useEffect(() => {
+    setIsSettingsOpen(false);
+    setAuxiliaryDialog(null);
+    setFocusedMprViewport(null);
+    setIsMeasurementsOpen(false);
+    closeContextMenu();
+  }, [closeContextMenu, studyInstanceUID]);
   const [viewportColumnRatios, setViewportColumnRatios] = useState<number[]>([1]);
   const [viewportRowRatios, setViewportRowRatios] = useState<number[]>([1]);
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.matchMedia(MOBILE_VIEWER_QUERY).matches);
@@ -112,12 +169,57 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
   const horizontalViewportGridRef = useRef<HTMLDivElement | null>(null);
   const config = getConfig();
   const canInspectDicomTags = clinicalAccess && !shareAccess;
+  const canDownloadStudy = config.downloadEnabled && clinicalAccess && !shareAccess;
   const canEditProtocols = !shareAccess && hasPersonalizationAccess();
+  const canPersistPreferences = useMemo(() => !shareAccess && hasPersonalizationAccess(), [shareAccess, studyInstanceUID]);
+  const viewerPreferences = useViewerPreferences(canPersistPreferences, studyInstanceUID);
+  const shortcutBindings = viewerPreferences.preferences.shortcuts;
+  const savedMouseBindings = viewerPreferences.preferences.mouseToolBindings;
+  const savedShiftBindings = viewerPreferences.preferences.shiftMouseToolBindings;
+  useEffect(() => {
+    applyMousePreferences(savedMouseBindings, savedShiftBindings);
+    setAlternateToolset(false);
+  }, [applyMousePreferences, savedMouseBindings, savedShiftBindings]);
+  const canMarkKeyImages = clinicalAccess && canEditProtocols;
   const activeViewport = useMemo(
     () => state.viewports.find(viewport => viewport.id === state.activeViewportId) || state.viewports[0],
     [state.activeViewportId, state.viewports]
   );
   const activeSeries = activeViewport?.series || null;
+
+  const loadImageMarkers = useCallback((studyUID: string) => {
+    const scope = imageMarkerScope.current;
+    if (!scope || shareAccess || scope.requested.has(studyUID)) return;
+    scope.requested.add(studyUID);
+    const { signal } = scope.controller;
+    const requests = [dicomWebService.getPacsKeyImages(studyUID, signal)];
+    if (canMarkKeyImages && studyUID === studyInstanceUID) requests.push(listViewerKeyImages(studyUID, signal));
+    void Promise.allSettled(requests).then(results => {
+      if (signal.aborted) return;
+      const images = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
+      setKeyImagesByStudy(previous => ({
+        ...previous, [studyUID]: [
+          ...(previous[studyUID] || []),
+          ...images.filter(image => !previous[studyUID]?.some(saved =>
+            saved.sopInstanceUID === image.sopInstanceUID && saved.frameNumber === image.frameNumber)),
+        ],
+      }));
+      if (results.some(result => result.status === 'rejected')) scope.requested.delete(studyUID);
+    });
+    if (studyUID !== studyInstanceUID) {
+      void dicomWebService.getPresentationStates(studyUID, false).then(items => {
+        if (!signal.aborted) addPresentationStates(items);
+      }).catch(() => { if (!signal.aborted) scope.requested.delete(studyUID); });
+    }
+  }, [addPresentationStates, canMarkKeyImages, shareAccess, studyInstanceUID]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    imageMarkerScope.current = { controller, requested: new Set() };
+    setKeyImagesByStudy({});
+    loadImageMarkers(studyInstanceUID);
+    return () => controller.abort();
+  }, [loadImageMarkers, studyInstanceUID]);
   const availableStudies = useMemo(
     () => state.currentStudy ? [state.currentStudy, ...priorStudies] : [],
     [priorStudies, state.currentStudy]
@@ -126,8 +228,17 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     const activeStudyUID = activeSeries?.studyInstanceUID || state.currentStudy?.studyInstanceUID;
     return availableStudies.find(study => study.studyInstanceUID === activeStudyUID) || state.currentStudy;
   }, [activeSeries?.studyInstanceUID, availableStudies, state.currentStudy]);
+  const downloadableStudy = canDownloadStudy && state.currentStudy?.studyInstanceUID === studyInstanceUID
+    ? activeStudy
+    : null;
   const mprCapable = Boolean(config.mprEnabled && activeSeries && isSeriesMprCapable(activeSeries));
   const mprActive = state.layoutMode === 'mpr';
+  useEffect(() => { if (!mprActive) setFocusedMprViewport(null); }, [mprActive]);
+  const cine = useCinePlayback({
+    viewportId: activeViewport?.id, seriesUID: activeSeries?.seriesInstanceUID,
+    imageIndex: activeViewport?.imageIndex || 0, imageCount: activeSeries?.instances.length || 0,
+    enabled: Boolean(activeViewport?.isLoaded && !focusedMprViewport), setImageIndex,
+  });
   const mprAvailable = Boolean(mprActive && mprCapable);
   const showMprToggle = Boolean(config.mprEnabled && activeSeries && (mprCapable || mprActive));
   const referenceLineViewports = useMemo(
@@ -251,11 +362,11 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
         label: viewport.label,
         series: viewport.series || undefined,
       })),
-      activeProtocol,
+      activeProtocol, stageIndex,
       columnRatios: [...viewportColumnRatios],
       rowRatios: [...viewportRowRatios],
     }]);
-  }, [activeProtocol, state.layoutMode, state.viewports, viewportColumnRatios, viewportRowRatios]);
+  }, [activeProtocol, stageIndex, state.layoutMode, state.viewports, viewportColumnRatios, viewportRowRatios]);
 
   useEffect(() => {
     let cancelled = false;
@@ -328,28 +439,29 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
   }, []);
 
   useEffect(() => {
-    if (!isToolsSidebarOpen && !isMobileToolsOpen) return;
+    if (!isMeasurementsOpen && !isMobileToolsOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setIsToolsSidebarOpen(false);
+        setIsMeasurementsOpen(false);
         setIsMobileToolsOpen(false);
       }
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [isMobileToolsOpen, isToolsSidebarOpen]);
+  }, [isMobileToolsOpen, isMeasurementsOpen]);
 
-  const applyProtocol = useCallback((protocol: HangingProtocol, allowMpr = false) => {
+  const applyProtocol = useCallback((protocol: HangingProtocol, allowMpr = false, index = 0) => {
     if (!state.currentStudy) return;
-    // MPR is an explicit viewer action. An old active personal protocol may
-    // still contain layout=mpr, so never let automatic study initialization
-    // open that layout.
-    const effectiveProtocol = !allowMpr && protocol.layout === 'mpr'
-      ? { ...protocol, layout: '1x1' as const }
-      : protocol;
-    setActiveProtocol(effectiveProtocol);
+    const stage = protocolStages(protocol)[index];
+    if (!stage) return;
+    const layout = !allowMpr && stage.layout === 'mpr' ? '1x1' : stage.layout;
+    const effectiveProtocol = { ...protocol, layout: layout as HangingProtocol['layout'], viewportRules: stage.viewportRules };
+    setActiveProtocol(protocol);
+    setStageIndex(index);
+    setFocusedMprViewport(null);
+    resetViewportRatios(layout);
     applyProtocolLayout(effectiveProtocol.layout, assignSeries(effectiveProtocol, state.currentStudy.series));
-  }, [applyProtocolLayout, state.currentStudy]);
+  }, [applyProtocolLayout, resetViewportRatios, state.currentStudy]);
 
   useEffect(() => {
     if (!state.currentStudy || !protocolsReady) return;
@@ -422,6 +534,9 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     if (!activeSeries || !config.mprEnabled || (!mprActive && !mprCapable)) return;
     recordLayoutSnapshot();
     const nextLayout = mprActive ? '1x1' : 'mpr';
+    setActiveProtocol(null);
+    setStageIndex(0);
+    setFocusedMprViewport(null);
     resetViewportRatios(nextLayout);
     applyProtocolLayout(nextLayout, [{
       slot: 0,
@@ -429,19 +544,29 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
       series: activeSeries,
     }]);
   }, [activeSeries, applyProtocolLayout, config.mprEnabled, mprActive, mprCapable, recordLayoutSnapshot, resetViewportRatios]);
+  const cancelCurrentManipulation = useCallback(() => {
+    if (!cornerstoneTools.state.isInteractingWithTool) return;
+    const viewport = focusedMprViewport
+      ? getRenderingEngine('mpr-rendering-engine')?.getViewport(focusedMprViewport)
+      : activeViewport && getRenderViewport(activeViewport.id);
+    if (viewport?.element) cornerstoneTools.cancelActiveManipulations(viewport.element);
+  }, [activeViewport, focusedMprViewport, getRenderViewport]);
+
   const handleToolChange = useCallback((toolName: ClinicalMouseTool) => {
+    if (toolName !== mouseToolBindings.primary) cancelCurrentManipulation();
+    if (!['StackScroll', 'Zoom', 'Magnify', 'WindowLevel', 'Pan'].includes(toolName)) setShowAnnotations(true);
     setMouseToolBinding('primary', toolName);
-  }, [setMouseToolBinding]);
+  }, [cancelCurrentManipulation, mouseToolBindings.primary, setMouseToolBinding]);
   const handleReferenceLinesToggle = useCallback(() => {
     if (!referenceLinesAvailable) return;
     setReferenceLinesEnabled(!referenceLinesEnabled, preferredReferenceViewportId);
   }, [preferredReferenceViewportId, referenceLinesAvailable, referenceLinesEnabled, setReferenceLinesEnabled]);
-  const handlePresentationStateSave = useCallback(async () => {
+  const handlePresentationStateSave = useCallback(async (previous?: PresentationState) => {
     if (shareAccess) return;
     try {
-      await savePresentationState();
+      await savePresentationState(previous);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : 'No se pudo guardar el PR.');
+      window.alert(error instanceof Error ? error.message : previous ? 'No se pudo actualizar el PR.' : 'No se pudo guardar el PR.');
     }
   }, [savePresentationState, shareAccess]);
   const resizeLeft = useCallback((delta: number) => setLeftSidebarWidth(previous => Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, previous + delta))), []);
@@ -451,9 +576,8 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
   const handleProtocolApply = useCallback((protocol: HangingProtocol) => {
     if (!state.currentStudy || protocol.modality !== resolvePrimaryModality(state.currentStudy)) return;
     recordLayoutSnapshot();
-    resetViewportRatios(protocol.layout);
     applyProtocol(protocol, true);
-  }, [applyProtocol, recordLayoutSnapshot, resetViewportRatios, state.currentStudy]);
+  }, [applyProtocol, recordLayoutSnapshot, state.currentStudy]);
 
   const handleLayoutChange = useCallback((layout: GridLayout) => {
     if (!state.currentStudy || state.layoutMode === layout) return;
@@ -474,6 +598,8 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
 
     recordLayoutSnapshot();
     setActiveProtocol(null);
+    setStageIndex(0);
+    setFocusedMprViewport(null);
     resetViewportRatios(layout);
     applyProtocolLayout(layout, assignments);
   }, [applyProtocolLayout, recordLayoutSnapshot, resetViewportRatios, state.currentStudy, state.layoutMode, state.viewports]);
@@ -483,6 +609,8 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     const snapshot = layoutHistory[layoutHistory.length - 1];
     setLayoutHistory(previous => previous.slice(0, -1));
     setActiveProtocol(snapshot.activeProtocol);
+    setStageIndex(snapshot.stageIndex);
+    setFocusedMprViewport(null);
     setViewportColumnRatios(snapshot.columnRatios);
     setViewportRowRatios(snapshot.rowRatios);
     applyProtocolLayout(snapshot.layout, snapshot.assignments);
@@ -492,61 +620,226 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     if (!undoLastAnnotation()) handleUndoLayout();
   }, [handleUndoLayout, undoLastAnnotation]);
 
-  useEffect(() => {
-    const undoOnShortcut = (event: KeyboardEvent) => {
-      const target = event.target;
-      const isEditing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
-      if (isEditing || event.shiftKey || (!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'z') return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      handleUndo();
-    };
-    window.addEventListener('keydown', undoOnShortcut, true);
-    return () => window.removeEventListener('keydown', undoOnShortcut, true);
-  }, [handleUndo]);
+  const toggleMeasurements = useCallback(() => {
+    setIsMobileToolsOpen(false);
+    setIsMeasurementsOpen(previous => !previous);
+  }, []);
+
+  const getCurrentViewport = (): Viewport | undefined => {
+    if (mprActive && focusedMprViewport) return getRenderingEngine('mpr-rendering-engine')?.getViewport(focusedMprViewport);
+    return activeViewport ? getRenderViewport(activeViewport.id) : undefined;
+  };
+
+  const applyCurrentWindowLevel = (width: number, center: number) => {
+    const viewport = getCurrentViewport();
+    if (viewport instanceof VolumeViewport) {
+      viewport.setProperties({ voiRange: { lower: center - width / 2, upper: center + width / 2 } });
+      viewport.render();
+    } else setWindowLevel(width, center);
+  };
+
+  const resetCurrentWindowLevel = () => {
+    if (getCurrentViewport() instanceof VolumeViewport && activeViewport?.instance) {
+      const instance = activeViewport.instance;
+      const width = instance.windowWidth || 2 ** (instance.bitsStored || instance.bitsAllocated || 12);
+      applyCurrentWindowLevel(width, instance.windowCenter ?? width / 2);
+    } else resetWindowLevel();
+  };
+
+  const resetCurrentView = () => {
+    const viewport = getCurrentViewport();
+    if (viewport instanceof VolumeViewport) {
+      resetCurrentWindowLevel();
+      viewport.setProperties({ invert: false });
+      resetViewportCamera(viewport);
+    } else resetView();
+  };
+
+  const invertCurrentView = () => {
+    const viewport = getCurrentViewport();
+    if (viewport instanceof VolumeViewport) {
+      viewport.setProperties({ invert: !viewport.getProperties().invert });
+      viewport.render();
+    } else invertColors();
+  };
+
+  const navigateImage = (direction: number | 'first' | 'last') => {
+    cine.stop();
+    const viewport = getCurrentViewport();
+    if (viewport instanceof VolumeViewport) {
+      const index = viewport.getSliceIndex();
+      const delta = direction === 'first' ? -index : direction === 'last' ? viewport.getNumberOfSlices() - index - 1 : direction;
+      if (delta) cornerstoneUtilities.scroll(viewport, { delta });
+    } else if (activeViewport && activeSeries?.instances.length) {
+      const index = direction === 'first' ? 0 : direction === 'last' ? activeSeries.instances.length - 1 : activeViewport.imageIndex + direction;
+      void setImageIndex(index);
+    }
+  };
+
+  const changePanel = (direction: number) => {
+    if (mprActive && mprAvailable && !isMobileViewport && activeViewport) {
+      const ids = [activeViewport.id, AXIAL_VIEWPORT_ID, SAGITTAL_VIEWPORT_ID, CORONAL_VIEWPORT_ID];
+      const current = Math.max(0, ids.indexOf(focusedMprViewport || activeViewport.id));
+      const next = ids[(current + direction + ids.length) % ids.length];
+      setFocusedMprViewport(next === activeViewport.id ? null : next);
+      return;
+    }
+    const index = state.viewports.findIndex(viewport => viewport.id === state.activeViewportId);
+    if (index >= 0 && state.viewports.length) selectViewport(state.viewports[(index + direction + state.viewports.length) % state.viewports.length].id);
+  };
+
+  const changeHangingStage = (direction: number) => {
+    if (!activeProtocol) return;
+    const index = stageIndex + direction;
+    if (index < 0 || index >= protocolStages(activeProtocol).length) return;
+    recordLayoutSnapshot();
+    applyProtocol(activeProtocol, true, index);
+  };
+
+  const defaultToolset = () => {
+    cancelCurrentManipulation();
+    applyMousePreferences(savedMouseBindings, savedShiftBindings);
+    setAlternateToolset(false);
+    setIsMeasurementsOpen(false);
+    setIsMobileToolsOpen(false);
+  };
+  const toggleToolset = () => {
+    cancelCurrentManipulation();
+    applyMousePreferences(alternateToolset ? savedMouseBindings : savedShiftBindings, alternateToolset ? savedShiftBindings : savedMouseBindings);
+    setAlternateToolset(!alternateToolset);
+  };
+
+  const toggleActiveLink = () => {
+    if (!activeViewport || (activeSeries?.instances.length || 0) < 2) return;
+    const link = viewportLinks.find(item => item.leftId === activeViewport.id || item.rightId === activeViewport.id);
+    const partner = link ? (link.leftId === activeViewport.id ? link.rightId : link.leftId)
+      : state.viewports.find(item => item.id !== activeViewport.id && item.isLoaded && (item.series?.instances.length || 0) > 1)?.id;
+    if (partner) toggleViewportLink(activeViewport.id, partner);
+  };
+
+  const clearCurrentAnnotations = () => {
+    const viewport = getCurrentViewport();
+    if (!(viewport instanceof VolumeViewport)) { clearImageAnnotations(); return; }
+    const annotations = cornerstoneTools.annotation.state.getAllAnnotations().filter(item =>
+      item.metadata?.toolName && CLINICAL_MOUSE_TOOLS.includes(item.metadata.toolName as ClinicalMouseTool) &&
+      viewport.isReferenceViewable(item.metadata));
+    if (!annotations.length || !window.confirm('¿Eliminar las anotaciones de la imagen activa?')) return;
+    cancelCurrentManipulation();
+    annotations.forEach(item => { if (item.annotationUID) removeMeasurement(item.annotationUID); });
+    viewport.render();
+  };
 
   useEffect(() => {
-    const handleViewerShortcut = (event: KeyboardEvent) => {
-      const target = event.target;
-      const isEditing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
-      if (isEditing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-
-      const key = event.key.toLowerCase();
-      if (key === 'n') {
-        event.preventDefault();
-        changeActiveSeries(1);
-      } else if (key === 'e') {
-        event.preventDefault();
-        changeActiveSeries(-1);
-      } else if (key === 'o') {
-        event.preventDefault();
-        setShowOverlays(previous => !previous);
+    let changed = false;
+    for (const annotation of cornerstoneTools.annotation.state.getAllAnnotations()) {
+      if (!annotation.annotationUID || !CLINICAL_MOUSE_TOOLS.includes(annotation.metadata?.toolName as ClinicalMouseTool)) continue;
+      if (cornerstoneTools.annotation.visibility.isAnnotationVisible(annotation.annotationUID) !== showAnnotations) {
+        cornerstoneTools.annotation.visibility.setAnnotationVisibility(annotation.annotationUID, showAnnotations);
+        changed = true;
       }
-    };
+    }
+    if (changed) {
+      getRenderingEngine('clinicalRenderingEngine')?.render();
+      getRenderingEngine('mpr-rendering-engine')?.render();
+    }
+  }, [showAnnotations, measurements]);
 
-    window.addEventListener('keydown', handleViewerShortcut);
-    return () => window.removeEventListener('keydown', handleViewerShortcut);
-  }, [changeActiveSeries]);
+  const openSeriesContextMenu = (event: React.MouseEvent<HTMLElement>, studyUID: string, series: DicomSeries) => {
+    event.preventDefault();
+    loadImageMarkers(studyUID);
+    setContextMenu({ ...menuPosition(event), kind: 'series', studyUID, series });
+  };
 
-  useEffect(() => {
-    const handlePresentationStateShortcut = (event: KeyboardEvent) => {
-      const target = event.target;
-      if (target instanceof Element && target.closest('dialog[open]')) return;
-      const isEditing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
-      const isSaveShortcut = event.code === 'KeyS' || event.key.toLowerCase() === 's';
-      if (isEditing || event.altKey || event.shiftKey || (!event.ctrlKey && !event.metaKey) || !isSaveShortcut) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      void handlePresentationStateSave();
-    };
-    document.addEventListener('keydown', handlePresentationStateShortcut, true);
-    return () => document.removeEventListener('keydown', handlePresentationStateShortcut, true);
-  }, [handlePresentationStateSave]);
+  const openImageContextMenu = (position: MenuPosition, viewport: ClinicalViewportState) => {
+    const instance = getDisplayedViewportInstance(viewport.id);
+    if (!viewport.series || !instance || !state.currentStudy) return;
+    setContextMenu({
+      ...position, kind: 'image', studyUID: viewport.series.studyInstanceUID || state.currentStudy.studyInstanceUID,
+      image: {
+        seriesInstanceUID: viewport.series.seriesInstanceUID,
+        sopInstanceUID: instance.sopInstanceUID,
+        frameNumber: instance.frameNumber ?? 1,
+      },
+    });
+  };
+
+  const seriesContext = contextMenu?.kind === 'series' ? contextMenu : null;
+  const seriesUID = seriesContext?.series.seriesInstanceUID;
+  const contextStudyUID = seriesContext?.studyUID;
+  const measuredPresentationStates = presentationStates.filter(item =>
+    item.studyInstanceUID === contextStudyUID && item.referencedSeriesInstanceUID === seriesUID && item.graphics.length > 0);
+  const measuredImages = [
+    ...measurements.flatMap(item => item.sopInstanceUID && item.studyInstanceUID === contextStudyUID &&
+      item.seriesInstanceUID === seriesUID ? [{ sopInstanceUID: item.sopInstanceUID, frameNumber: item.frameNumber }] : []),
+    ...measuredPresentationStates.map(item => ({ sopInstanceUID: item.referencedSopInstanceUID, frameNumber: item.referencedFrameNumber })),
+  ];
+  const markedImages = contextStudyUID ? (keyImagesByStudy[contextStudyUID] || []).filter(item => item.seriesInstanceUID === seriesUID) : [];
+  const hasKeyImageTarget = measuredImages.length > 0 || markedImages.length > 0;
+
+  const goToKeyImage = async () => {
+    if (!seriesContext || !hasKeyImageTarget) return;
+    const scope = imageMarkerScope.current;
+    try {
+      const series = await getSeriesWithInstances(seriesContext.studyUID, seriesContext.series);
+      if (scope?.controller.signal.aborted) return;
+      const index = firstKeyImageIndex(series.instances, measuredImages, markedImages);
+      if (index < 0) {
+        window.alert('Las imágenes clave o con mediciones de esta serie ya no están disponibles.');
+        return;
+      }
+      const alreadyDisplayed = state.viewports.find(viewport => viewport.isLoaded &&
+        viewport.series?.seriesInstanceUID === series.seriesInstanceUID && viewport.series.studyInstanceUID === seriesContext.studyUID);
+      const viewportId = alreadyDisplayed?.id || state.activeViewportId;
+      selectViewport(viewportId);
+      const displayed = alreadyDisplayed
+        ? await setImageIndex(index, viewportId)
+        : await loadSeries(seriesContext.studyUID, series, viewportId, index);
+      if (!displayed || scope?.controller.signal.aborted) return;
+      const instance = series.instances[index];
+      const saved = measuredPresentationStates.find(item => matchesImage({
+        sopInstanceUID: item.referencedSopInstanceUID, frameNumber: item.referencedFrameNumber,
+      }, instance));
+      const samePresentation = saved?.sopInstanceUID === activePresentationStateUID &&
+        viewportId === state.activeViewportId && alreadyDisplayed?.imageIndex === index;
+      if (saved && !samePresentation) applyPresentationState(saved, viewportId);
+      setIsMeasurementsOpen(true);
+    } catch (error) {
+      if (!scope?.controller.signal.aborted) window.alert(error instanceof Error ? error.message : 'No se pudo abrir la imagen clave.');
+    }
+  };
+
+  const downloadContextSeries = async () => {
+    if (!seriesContext || !canDownloadStudy || downloadingSeries.current) return;
+    downloadingSeries.current = true;
+    try {
+      const series = await getSeriesWithInstances(seriesContext.studyUID, seriesContext.series);
+      await downloadSeriesAsZip(seriesContext.studyUID, series);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'No se pudo descargar la serie.');
+    } finally {
+      downloadingSeries.current = false;
+    }
+  };
+
+  const imageContext = contextMenu?.kind === 'image' ? contextMenu : null;
+  const isContextImageMarked = imageContext && keyImagesByStudy[imageContext.studyUID]?.some(item =>
+    item.sopInstanceUID === imageContext.image.sopInstanceUID &&
+    (item.frameNumber === undefined || item.frameNumber === imageContext.image.frameNumber));
+  const markContextImage = async () => {
+    const scope = imageMarkerScope.current;
+    if (!scope || !imageContext || !canMarkKeyImages || imageContext.studyUID !== studyInstanceUID || isContextImageMarked) return;
+    try {
+      const marked = await markViewerKeyImage(imageContext.studyUID, imageContext.image, scope.controller.signal);
+      if (scope.controller.signal.aborted) return;
+      setKeyImagesByStudy(previous => {
+        const images = previous[imageContext.studyUID] || [];
+        if (images.some(item => item.sopInstanceUID === marked.sopInstanceUID && item.frameNumber === marked.frameNumber)) return previous;
+        return { ...previous, [imageContext.studyUID]: [...images, marked] };
+      });
+    } catch (error) {
+      if (!scope.controller.signal.aborted) window.alert(error instanceof Error ? error.message : 'No se pudo marcar la imagen clave.');
+    }
+  };
 
   const renderStackViewport = (viewport: typeof activeViewport, gridPosition?: ViewportGridPosition) => {
     if (!viewport) return null;
@@ -554,6 +847,8 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     const viewportStudyUID = viewport.series?.studyInstanceUID || state.currentStudy?.studyInstanceUID;
     const isPriorStudy = Boolean(viewport.series && viewportStudyUID && viewportStudyUID !== studyInstanceUID);
     const viewportStudy = availableStudies.find(study => study.studyInstanceUID === viewportStudyUID);
+    const instance = viewport.instance;
+    const isKeyImage = instance && viewportStudyUID && keyImagesByStudy[viewportStudyUID]?.some(item => matchesImage(item, instance));
     const scrollLink = viewportLinks.find(link => link.leftId === viewport.id || link.rightId === viewport.id);
     const partner = scrollLink && state.viewports.find(item => item.id === (scrollLink.leftId === viewport.id ? scrollLink.rightId : scrollLink.leftId));
     const studyNotes = getViewportStudyNotes(
@@ -570,6 +865,8 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
           gridRow: gridPosition.row * 2 + 1,
         } : undefined}
         onMouseDownCapture={event => {
+          // Keep the middle button's drag in the viewer instead of starting browser autoscroll.
+          if (event.button === 1) event.preventDefault();
           const bindings = event.shiftKey ? shiftMouseToolBindings : mouseToolBindings;
           const button = event.button === 0 ? 'primary' : event.button === 1 ? 'auxiliary' : 'secondary';
           if (state.activeViewportId !== viewport.id && bindings[button] === 'Length') {
@@ -579,14 +876,43 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             selectViewport(viewport.id);
           }
         }}
-        onMouseDown={() => selectViewport(viewport.id)}
+        onMouseDown={() => { setFocusedMprViewport(null); selectViewport(viewport.id); }}
         onContextMenu={event => event.preventDefault()}
         onDragOver={event => handleViewportDragOver(event, viewport.id)}
         onDragLeave={event => handleViewportDragLeave(event, viewport.id)}
         onDrop={event => handleViewportDrop(event, viewport.id)}
       >
         <div className="viewport-area">
-          <div className="viewport-container">
+          <div className="viewport-container" tabIndex={viewport.instance ? 0 : undefined} aria-label="Imagen DICOM"
+            onPointerDownCapture={event => {
+              if (event.button !== 2) return;
+              rightClickGesture.current = {
+                pointerId: event.pointerId, viewportId: viewport.id, x: event.clientX, y: event.clientY, dragged: false,
+              };
+            }}
+            onPointerMove={event => {
+              const gesture = rightClickGesture.current;
+              if (gesture?.pointerId === event.pointerId && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 5) {
+                gesture.dragged = true;
+              }
+            }}
+            onPointerCancel={() => { rightClickGesture.current = null; }}
+            onPointerUp={event => {
+              const gesture = rightClickGesture.current;
+              if (event.button !== 2 || gesture?.pointerId !== event.pointerId) return;
+              rightClickGesture.current = null;
+              if (gesture.viewportId === viewport.id && !gesture.dragged &&
+                Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 5) {
+                openImageContextMenu(menuPosition(event), viewport);
+              }
+            }}
+            onKeyDown={event => {
+              if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+              event.preventDefault();
+              event.stopPropagation();
+              openImageContextMenu(menuPosition(event), viewport);
+            }}
+          >
             <PriorStudyWarning currentStudyInstanceUID={studyInstanceUID}
               displayedStudyInstanceUID={viewport.series ? viewportStudyUID : undefined}
               studyDate={viewportStudy?.studyDate} studyDescription={viewportStudy?.studyDescription} />
@@ -594,16 +920,13 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
               ref={element => registerViewportElement(viewport.id, element)}
               id={viewport.id}
               className="dicom-viewport"
-              onContextMenu={event => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
             >
               {!viewport.series && !state.isLoading && <div className="placeholder"><p>Sin serie coincidente</p></div>}
             </div>
             {dragOverViewportId === viewport.id && <div className="viewport-drop-hint">Soltar serie aquí</div>}
             {viewport.label && <span className="clinical-viewport-label">{viewport.label}</span>}
             {partner && <span className="viewport-link-badge">Link ↔ V{partner.slot + 1}{scrollLink?.automatic ? ' · AUTO' : ''}</span>}
+            {viewport.isLoaded && <ViewportDisplayOverlay viewportId={viewport.id} showScale={showScale} pixelSpacing={instance?.pixelSpacing} />}
             {showOverlays && viewport.isLoaded && viewportStudy && (
               <DicomOverlay study={viewportStudy} instance={viewport.instance} series={viewport.series} imageIndex={viewport.imageIndex} totalImages={viewport.series?.instances.length || 0} windowLevel={viewport.windowLevel} studyNotes={studyNotes} />
             )}
@@ -629,20 +952,170 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             <span>Im: {viewport.imageIndex + 1}/{viewport.series?.instances.length}</span><span>|</span>
             <span>{viewport.instance.rows}×{viewport.instance.columns}</span><span>|</span><span>{viewport.instance.bitsAllocated} bits</span>
             {(viewport.instance.numberOfFrames || 1) > 1 && <><span>|</span><span>Frame {viewport.instance.frameNumber}/{viewport.instance.numberOfFrames}</span></>}
+            {isKeyImage && <span className="viewport-key-image-badge">Imagen clave</span>}
           </div>
         )}
       </section>
     );
   };
 
+  const dicomTagsTarget: DicomTagsTarget | null = activeViewport?.isLoaded && activeViewport.instance && activeViewport.series && activeStudy
+    ? {
+      studyInstanceUID: activeViewport.series.studyInstanceUID || activeStudy.studyInstanceUID,
+      seriesInstanceUID: activeViewport.series.seriesInstanceUID,
+      sopInstanceUID: activeViewport.instance.sopInstanceUID,
+      frameNumber: activeViewport.instance.frameNumber,
+      description: `Viewport ${mprActive ? 1 : activeViewport.slot + 1} · Serie ${activeViewport.series.seriesNumber} · Imagen ${activeViewport.imageIndex + 1}${activeViewport.instance.frameNumber ? ` · Fotograma ${activeViewport.instance.frameNumber}` : ''}`,
+    }
+    : null;
+
+  const openSettings = (tab: SettingsTabId = 'general', forDownload = false) => {
+    viewerPreferences.beginEditing();
+    setIsMobileToolsOpen(false);
+    setSettingsTab(tab);
+    setDownloadShortcutOpen(forDownload);
+    setIsSettingsOpen(true);
+  };
+  const closeSettings = (confirmDiscard = true) => {
+    if (viewerPreferences.saving) return;
+    if (viewerPreferences.dirty && confirmDiscard && !window.confirm('¿Descartar los cambios sin guardar?')) return;
+    viewerPreferences.beginEditing();
+    setIsSettingsOpen(false);
+    setDownloadShortcutOpen(false);
+  };
+
+  const preferencesDisabled = !viewerPreferences.loaded || viewerPreferences.loading || viewerPreferences.saving;
+  const retryPreferences = () => {
+    if (viewerPreferences.dirty && !window.confirm('¿Descartar los cambios y cargar las preferencias guardadas?')) return;
+    viewerPreferences.reloadPreferences();
+  };
+  const legacyPreferences = viewerPreferences.legacyPreferences;
+  const preferenceStatus = viewerPreferences.loading ? 'Cargando preferencias…'
+    : viewerPreferences.saving ? 'Guardando preferencias…'
+    : viewerPreferences.error ? viewerPreferences.error
+    : viewerPreferences.saved ? (canPersistPreferences ? 'Preferencias guardadas en tu usuario.' : 'Preferencias aplicadas en esta sesión.')
+    : viewerPreferences.dirty ? 'Cambios sin guardar'
+    : canPersistPreferences ? 'Preferencias asociadas a tu usuario de NextRIS.'
+    : 'Preferencias de esta sesión. Abre el estudio desde NextRIS para guardarlas en tu usuario.';
+
+  useEffect(() => {
+    if (isSettingsOpen && downloadShortcutOpen && settingsTab === 'general') {
+      const frame = requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('#settings-panel-general .download-btn')?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [downloadShortcutOpen, isSettingsOpen, settingsTab]);
+
+  useEffect(() => {
+    const handleViewerShortcut = (event: KeyboardEvent) => {
+      if (!state.isLoaded || event.defaultPrevented || auxiliaryDialog) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('input, textarea, select, [role="menu"], [role="separator"]')) return;
+      if (target instanceof HTMLElement && target.isContentEditable) return;
+      if (event.key === ' ' && target instanceof Element && target.closest('button, a, [role="button"]')) return;
+      const key = shortcutFromEvent(event);
+      const action = key && findShortcutAction(shortcutBindings, key);
+      if (!action) return;
+      if (isSettingsOpen) {
+        if (downloadShortcutOpen && settingsTab === 'general' && action === 'toggleDownload') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          closeSettings();
+        }
+        return;
+      }
+      if (target instanceof Element && target.closest('dialog[open]')) return;
+      if (event.key === 'Escape' && document.querySelector('.layout-selector.open, .mouse-tool-selector.open, .measurement-selector.open, .viewport-link-popup, .viewer-context-menu')) return;
+      if (action === 'deleteMeasurement') {
+        if (cornerstoneTools.state.isInteractingWithTool) return;
+        if (removeSelectedMeasurements()) { event.preventDefault(); event.stopImmediatePropagation(); }
+        return;
+      }
+
+      const actions: Partial<Record<ShortcutAction, () => void>> = {
+        defaultToolset, toggleToolset,
+        nextSeries: () => { cine.stop(); changeActiveSeries(1); },
+        previousSeries: () => { cine.stop(); changeActiveSeries(-1); },
+        nextImage: () => navigateImage(1), previousImage: () => navigateImage(-1),
+        firstImage: () => navigateImage('first'), lastImage: () => navigateImage('last'),
+        nextPanel: () => changePanel(1), previousPanel: () => changePanel(-1),
+        toggleOverlays: () => setShowOverlays(previous => !previous),
+        toggleAnnotations: () => { setShowAnnotations(!showAnnotations); setShowOverlays(!showAnnotations); },
+        toggleScale: () => setShowScale(previous => !previous),
+        invertColors: invertCurrentView, resetView: resetCurrentView, resetWindowLevel: resetCurrentWindowLevel,
+        toggleMpr, referenceLines: handleReferenceLinesToggle, toggleLink: toggleActiveLink,
+        toggleCine: cine.togglePlay, toggleCineControls: cine.toggleControls,
+        toggleMeasurements, clearAnnotations: clearCurrentAnnotations, undo: handleUndo, redo: redoLastAnnotation,
+        savePresentationState: () => {
+          if (shareAccess || focusedMprViewport) return;
+          const active = presentationStates.find(item => item.sopInstanceUID === activePresentationStateUID);
+          void handlePresentationStateSave(active?.canUpdate ? active : undefined);
+        },
+        openHangingProtocols: () => { if (!shareAccess) openSettings('hanging-protocols'); },
+        previousHangingStage: () => changeHangingStage(-1), nextHangingStage: () => changeHangingStage(1),
+        toggleDownload: () => { if (downloadableStudy) openSettings('general', true); },
+        openDicomDocuments: () => { if (canInspectDicomTags) setAuxiliaryDialog('documents'); },
+        viewReport: () => { if (canPersistPreferences && clinicalAccess) setAuxiliaryDialog('report'); },
+        openPreferences: () => openSettings(), about: () => setAuxiliaryDialog('about'),
+      };
+      const cameraActions: CameraAction[] = ['flipHorizontal', 'flipVertical', 'rotateRight', 'rotateLeft',
+        'zoomIn', 'zoomOut', 'zoomFit', 'panLeft', 'panRight', 'panUp', 'panDown'];
+      const cameraAction = cameraActions.find(name => name === action);
+      const presetIndex = PRESET_SHORTCUTS.findIndex(id => id === action);
+      const tool = CLINICAL_MOUSE_TOOLS.find(name => name === action);
+      const run = actions[action] || (cameraAction ? () => applyCameraAction(getCurrentViewport(), cameraAction)
+        : presetIndex >= 0 ? () => {
+          const preset = viewerPreferences.preferences.windowLevelPresets[presetIndex];
+          applyCurrentWindowLevel(preset.width, preset.center);
+        }
+        : tool && (config.annotationsEnabled || ['StackScroll', 'Zoom', 'Magnify', 'WindowLevel', 'Pan'].includes(tool))
+          ? () => handleToolChange(tool) : undefined);
+      if (!run) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat || ['nextSeries', 'previousSeries', 'nextImage', 'previousImage', 'undo', 'redo',
+        'panLeft', 'panRight', 'panUp', 'panDown', 'zoomIn', 'zoomOut'].includes(action)) run();
+    };
+    window.addEventListener('keydown', handleViewerShortcut, true);
+    return () => window.removeEventListener('keydown', handleViewerShortcut, true);
+  });
+
+  const settingsButton = (
+    <button
+      type="button"
+      className="annotation-icon-btn settings-toolbar-button"
+      onClick={() => openSettings()}
+      title="Configuración del visor"
+      aria-label="Configuración del visor"
+      aria-haspopup="dialog"
+      aria-controls="viewer-settings-dialog"
+    >
+      <IconSettings className="annotation-icon" />
+    </button>
+  );
+  const measurementsButton = (
+    <button
+      type="button"
+      className={`toolbar-sync-btn measurements-toolbar-button${isMeasurementsOpen ? ' active' : ''}`}
+      onClick={toggleMeasurements}
+      title="Mediciones y Presentation State"
+      aria-label="Mediciones"
+      aria-controls="viewer-measurements-sidebar"
+      aria-expanded={isMeasurementsOpen}
+    >
+      <IconMeasurements className="annotation-icon" />
+      <span className="toolbar-button-label">Mediciones</span>
+      {completedMeasurementUID && <span key={completedMeasurementUID} className="measurements-toolbar-glow" aria-hidden="true" />}
+    </button>
+  );
+
   return (
-    <div className="dicom-viewer viewer-mode">
+    <div className="dicom-viewer viewer-mode" onContextMenu={event => event.preventDefault()}>
       <header
         className={`viewer-header compact ${state.layoutMode === '1x2' ? 'layout-1x2' : ''}`}
         style={{ '--viewer-sidebar-width': `${leftSidebarWidth}px` } as React.CSSProperties}
       >
         <div className="header-left"><span className="viewer-brand">NextViewer</span></div>
-        {state.isLoaded && <div className="header-center">
+        {state.isLoaded && !isMobileViewport && <div className="header-center">
           <AnnotationToolbar
             activeTool={mouseToolBindings.primary}
             onToolChange={handleToolChange}
@@ -651,18 +1124,30 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             shiftMouseToolBindings={shiftMouseToolBindings}
             onShiftMouseToolChange={setShiftMouseToolBinding}
             onUndo={handleUndo}
+            undoShortcut={formatShortcutKeys(shortcutBindings.undo)}
             onReferenceLinesToggle={referenceLinesAvailable ? handleReferenceLinesToggle : undefined}
             referenceLinesEnabled={referenceLinesEnabled}
             viewportLinkControls={<ViewportLinkControls viewports={state.viewports} activeViewportId={state.activeViewportId} links={viewportLinks} onToggleLink={toggleViewportLink} />}
-            onResetView={resetView}
-            onInvertColors={invertColors}
+            onResetView={resetCurrentView}
+            onInvertColors={invertCurrentView}
             layout={state.layoutMode}
             onLayoutChange={handleLayoutChange}
-            toolsSidebarOpen={isToolsSidebarOpen}
-            onToolsToggle={() => setIsToolsSidebarOpen(previous => !previous)}
-          />
+          >
+            {activeSeries && activeSeries.instances.length > 1 && <button type="button" className={cine.playing ? 'toolbar-sync-btn active' : 'toolbar-sync-btn'} onClick={cine.toggleControls} title="Controles de cine" aria-label="Controles de cine">Cine</button>}
+            {activeProtocol && protocolStages(activeProtocol).length > 1 && <div className="protocol-stage-toolbar">
+              <button type="button" disabled={stageIndex === 0} onClick={() => changeHangingStage(-1)} aria-label="Etapa anterior">‹</button>
+              <span>{stageIndex + 1}/{protocolStages(activeProtocol).length}</span>
+              <button type="button" disabled={stageIndex + 1 >= protocolStages(activeProtocol).length} onClick={() => changeHangingStage(1)} aria-label="Etapa siguiente">›</button>
+            </div>}
+            {measurementsButton}
+            {settingsButton}
+          </AnnotationToolbar>
         </div>}
         <div className="header-right">
+          {state.isLoaded && isMobileViewport && activeSeries && activeSeries.instances.length > 1 &&
+            <button type="button" className="toolbar-sync-btn" onClick={cine.toggleControls} aria-label="Controles de cine">Cine</button>}
+          {state.isLoaded && isMobileViewport && measurementsButton}
+          {(state.isLoaded ? isMobileViewport : downloadableStudy) && settingsButton}
           {state.isLoaded && showMprToggle && <button
             type="button"
             className={`mpr-toggle-btn ${mprActive ? 'active' : ''}`}
@@ -678,21 +1163,22 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             className="patient-badge"
             role={isMobileViewport ? 'button' : undefined}
             tabIndex={isMobileViewport ? 0 : undefined}
-            aria-controls={isMobileViewport ? 'clinical-tools-sidebar' : undefined}
-            aria-expanded={isMobileViewport ? isToolsSidebarOpen : undefined}
+            aria-controls={isMobileViewport ? 'viewer-settings-dialog' : undefined}
+            aria-haspopup={isMobileViewport ? 'dialog' : undefined}
             onClick={() => {
-              if (isMobileViewport) setIsToolsSidebarOpen(previous => !previous);
+              if (isMobileViewport) openSettings();
             }}
             onKeyDown={event => {
               if (isMobileViewport && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault();
-                setIsToolsSidebarOpen(previous => !previous);
+                openSettings();
               }
             }}
           >{state.currentStudy.patientName || state.currentStudy.patientID}</span>}
         </div>
       </header>
 
+      {relatedImages && <SameDayImagesWarning context={relatedImages} />}
       <div className="viewer-content">
         <aside className="series-sidebar" style={{ width: leftSidebarWidth }}>
           {state.currentStudy && <SeriesPanel
@@ -700,6 +1186,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             priorStudies={priorStudies}
             currentSeries={activeViewport?.series || null}
             onSeriesSelect={handleSeriesSelect}
+            onSeriesContextMenu={openSeriesContextMenu}
             onSeriesDragEnd={() => setDragOverViewportId(null)}
             thumbnails={thumbnails}
             instanceProgress={instanceProgress}
@@ -710,6 +1197,15 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
         <ResizeHandle direction="right" onResize={resizeLeft} onResizeEnd={finishResize} />
         <main className="main-viewport">
           {state.error && <div className="error-message" role="alert"><span className="error-icon">⚠</span><span>{state.error}</span></div>}
+          {cine.controlsVisible && activeSeries && activeSeries.instances.length > 1 && <div className="cine-controls">
+            <button type="button" onClick={cine.togglePlay} disabled={Boolean(focusedMprViewport)} aria-label={cine.playing ? 'Pausar cine' : 'Reproducir cine'}>{cine.playing ? '❚❚' : '▶'}</button>
+            <span>{(activeViewport?.imageIndex || 0) + 1}/{activeSeries.instances.length}</span>
+            <input type="range" aria-label="Posición de cine" min={0} max={activeSeries.instances.length - 1} value={activeViewport?.imageIndex || 0}
+              onChange={event => { cine.stop(); void setImageIndex(Number(event.target.value)); }} />
+            <label>FPS <input type="number" min={1} max={60} value={cine.fps}
+              onChange={event => cine.setFps(Math.max(1, Math.min(60, Number(event.target.value) || 1)))} /></label>
+            <button type="button" onClick={cine.toggleControls} aria-label="Ocultar controles de cine">×</button>
+          </div>}
           {state.isLoading && <div className="loading-overlay"><div className="loading-spinner" /><p>Cargando imágenes clínicas…</p></div>}
           {state.layoutMode === 'mpr' && activeViewport ? (
             <div className={`clinical-viewport-grid layout-mpr ${mprAvailable ? 'mpr-composite-layout' : ''}`}>
@@ -720,6 +1216,8 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
                   <MPRView studyInstanceUID={activeViewport.series.studyInstanceUID || state.currentStudy.studyInstanceUID}
                     currentStudyInstanceUID={studyInstanceUID} studyDate={activeStudy?.studyDate}
                     studyDescription={activeStudy?.studyDescription}
+                    mouseToolBindings={mouseToolBindings} shiftMouseToolBindings={shiftMouseToolBindings}
+                    onToolChange={handleToolChange} onViewportSelect={setFocusedMprViewport} selectedViewportId={focusedMprViewport} showScale={showScale}
                     series={activeViewport.series} onBack={() => undefined} embedded />
                 </section>
               )}
@@ -766,58 +1264,132 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             </> : state.viewports.map(viewport => renderStackViewport(viewport))}
           </div>}
         </main>
-        {isToolsSidebarOpen && <ResizeHandle direction="left" onResize={resizeRight} onResizeEnd={finishResize} />}
-          {isToolsSidebarOpen && <button type="button" className="mobile-drawer-backdrop" onClick={() => setIsToolsSidebarOpen(false)} aria-label="Cerrar información y herramientas" />}
-          <aside
-            id="clinical-tools-sidebar"
-            className={`tools-sidebar tools-sidebar-animated ${isToolsSidebarOpen ? 'open' : 'closed'}`}
-            style={{ width: isToolsSidebarOpen ? rightSidebarWidth : 0 }}
-            aria-hidden={!isToolsSidebarOpen}
-            aria-label="Información y herramientas secundarias"
-            onTransitionEnd={finishResize}
-          >
-            <div className="mobile-drawer-header"><strong>Información y herramientas</strong><button type="button" onClick={() => setIsToolsSidebarOpen(false)} aria-label="Cerrar">×</button></div>
-            {state.currentStudy && <section className="mobile-secondary-content"><h4>Datos del paciente</h4><PatientInfo study={state.currentStudy} className="mobile-patient-info" includeClinicalDetails /></section>}
-            {canInspectDicomTags && <section className="hanging-tools-section">
-              <h4>Información DICOM</h4>
-              <button type="button" className="hanging-open-btn" disabled={!activeViewport?.isLoaded || !activeViewport.instance || !activeViewport.series}
-                onClick={() => {
-                  if (!activeViewport?.instance || !activeViewport.series || !activeStudy) return;
-                  setDicomTagsTarget({
-                    studyInstanceUID: activeViewport.series.studyInstanceUID || activeStudy.studyInstanceUID,
-                    seriesInstanceUID: activeViewport.series.seriesInstanceUID,
-                    sopInstanceUID: activeViewport.instance.sopInstanceUID,
-                    frameNumber: activeViewport.instance.frameNumber,
-                    description: `Viewport ${mprActive ? 1 : activeViewport.slot + 1} · Serie ${activeViewport.series.seriesNumber} · Imagen ${activeViewport.imageIndex + 1}${activeViewport.instance.frameNumber ? ` · Fotograma ${activeViewport.instance.frameNumber}` : ''}`,
-                  });
-                }}>Ver DICOM tags</button>
-            </section>}
-            {state.isLoaded && <MeasurementsPanel
-              measurements={measurements}
-              currentImageIndex={activeViewport?.imageIndex ?? -1}
-              onMeasurementSelect={selectMeasurement}
-              onMeasurementRemove={removeMeasurement}
-              presentationStates={presentationStates}
-              activeSopInstanceUID={activeViewport?.instance?.sopInstanceUID}
-              activeFrameNumber={activeViewport?.instance?.frameNumber}
-              activePresentationStateUID={activePresentationStateUID}
-              onPresentationStateApply={stateToApply => applyPresentationState(stateToApply)}
-              onPresentationStateSave={!shareAccess ? handlePresentationStateSave : undefined}
-              onPresentationStateDelete={!shareAccess ? deletePresentationState : undefined}
-            />}
-            {activeViewport?.instance && <section className="mobile-secondary-content mobile-image-details"><h4>Imagen activa</h4><div className="mobile-technical-info"><div><span>Tamaño:</span><strong>{activeViewport.instance.rows}×{activeViewport.instance.columns}</strong></div><div><span>Bits:</span><strong>{activeViewport.instance.bitsAllocated}</strong></div>{activeViewport.instance.photometricInterpretation && <div><span>Fotometría:</span><strong>{activeViewport.instance.photometricInterpretation}</strong></div>}</div></section>}
-            {!shareAccess && <section className="hanging-tools-section"><h4>Presentación</h4><button type="button" className="hanging-open-btn" onClick={() => { setIsToolsSidebarOpen(false); setIsHangingPanelOpen(true); }}>Hanging protocols<small>{activeProtocol ? `${activeProtocol.modality} · ${activeProtocol.layout.toUpperCase()}` : `Manual · ${state.layoutMode.toUpperCase()}`}</small></button></section>}
-            {state.isLoaded && <><Toolbar
-              windowLevel={state.windowLevel}
-              onWindowLevelChange={setWindowLevel}
-              modality={activeViewport?.series?.modality}
-              mouseToolBindings={mouseToolBindings}
-              onMouseToolChange={setMouseToolBinding}
-              shiftMouseToolBindings={shiftMouseToolBindings}
-              onShiftMouseToolChange={setShiftMouseToolBinding}
-            />{config.downloadEnabled && activeStudy && <DownloadButton study={activeStudy} currentSeries={activeViewport?.series || null} />}</>}
-          </aside>
+        {isMeasurementsOpen && <ResizeHandle direction="left" onResize={resizeRight} onResizeEnd={finishResize} />}
+        {isMeasurementsOpen && <button type="button" className="mobile-drawer-backdrop" onClick={() => setIsMeasurementsOpen(false)} aria-label="Cerrar panel de mediciones" />}
+        <aside
+          id="viewer-measurements-sidebar"
+          className={`tools-sidebar tools-sidebar-animated ${isMeasurementsOpen ? 'open' : 'closed'}`}
+          style={{ width: isMeasurementsOpen ? rightSidebarWidth : 0 }}
+          aria-hidden={!isMeasurementsOpen}
+          aria-label="Mediciones y Presentation State"
+          onTransitionEnd={finishResize}
+        >
+          <div className="mobile-drawer-header">
+            <strong>Mediciones y Presentation State</strong>
+            <button type="button" onClick={() => setIsMeasurementsOpen(false)} aria-label="Cerrar panel de mediciones">×</button>
+          </div>
+          {state.isLoaded && <MeasurementsPanel
+            measurements={measurements}
+            currentImageIndex={activeViewport?.imageIndex ?? -1}
+            onMeasurementSelect={selectMeasurement}
+            onMeasurementRemove={removeMeasurement}
+            deleteShortcut={formatShortcutKeys(shortcutBindings.deleteMeasurement)}
+            presentationStates={presentationStates}
+            activeSopInstanceUID={activeViewport?.instance?.sopInstanceUID}
+            activeFrameNumber={activeViewport?.instance?.frameNumber}
+            activePresentationStateUID={activePresentationStateUID}
+            onPresentationStateApply={applyPresentationState}
+            onPresentationStateSave={!shareAccess ? handlePresentationStateSave : undefined}
+            onPresentationStateDelete={!shareAccess ? deletePresentationState : undefined}
+            isSavingPresentationState={isSavingPresentationState}
+          />}
+        </aside>
       </div>
+
+      <ViewerSettingsModal
+        open={isSettingsOpen}
+        onClose={closeSettings}
+        saving={viewerPreferences.saving}
+        footer={<>
+          <div className="viewer-settings-save-status">
+            <span role={viewerPreferences.error ? 'alert' : 'status'}
+              className={viewerPreferences.error ? 'settings-save-error' : viewerPreferences.dirty ? 'settings-save-pending' : ''}>
+              {preferenceStatus}
+            </span>
+            {(!viewerPreferences.loaded || viewerPreferences.conflict) && !viewerPreferences.loading && (
+              <button type="button" className="settings-text-btn" disabled={viewerPreferences.saving} onClick={retryPreferences}>Recargar preferencias</button>
+            )}
+            {legacyPreferences && !preferencesDisabled && <button type="button" className="settings-text-btn"
+              onClick={() => viewerPreferences.changeDraft(legacyPreferences)}>Importar preferencias anteriores de este navegador</button>}
+          </div>
+          <div className="viewer-settings-save-actions">
+            <button type="button" className="settings-cancel-btn" disabled={viewerPreferences.saving} onClick={() => closeSettings(false)}>
+              {viewerPreferences.dirty ? 'Cancelar' : 'Cerrar'}
+            </button>
+            <button type="button" className="settings-save-btn" disabled={!viewerPreferences.canSave} onClick={() => void viewerPreferences.save()}>
+              {viewerPreferences.saving ? 'Guardando…' : canPersistPreferences ? 'Guardar preferencias' : 'Aplicar'}
+            </button>
+          </div>
+        </>}
+        activeTab={settingsTab}
+        onTabChange={setSettingsTab}
+        tabs={[
+          { id: 'general', label: 'General', content: <div className="settings-general-grid">
+            {state.isLoaded && <Toolbar
+              windowLevel={state.windowLevel}
+              onWindowLevelChange={applyCurrentWindowLevel}
+              windowPresets={viewerPreferences.preferences.windowLevelPresets}
+              modality={activeViewport?.series?.modality}
+              mouseToolBindings={viewerPreferences.draft.mouseToolBindings}
+              onMouseToolChange={(button, tool) => viewerPreferences.changeDraft(previous => ({
+                ...previous, mouseToolBindings: { ...previous.mouseToolBindings, [button]: tool },
+              }))}
+              shiftMouseToolBindings={viewerPreferences.draft.shiftMouseToolBindings}
+              onShiftMouseToolChange={(button, tool) => viewerPreferences.changeDraft(previous => ({
+                ...previous, shiftMouseToolBindings: { ...previous.shiftMouseToolBindings, [button]: tool },
+              }))}
+              mouseBindingsDisabled={preferencesDisabled}
+            />}
+            <div className="viewer-settings-sections">
+              {downloadableStudy && <DownloadButton study={downloadableStudy} currentSeries={activeSeries} />}
+              {isMobileViewport && state.currentStudy && <section className="mobile-secondary-content">
+                <h4>Datos del paciente</h4>
+                <PatientInfo study={state.currentStudy} className="mobile-patient-info" includeClinicalDetails />
+              </section>}
+              {isMobileViewport && activeViewport?.instance && <section className="mobile-secondary-content mobile-image-details">
+                <h4>Imagen activa</h4>
+                <div className="mobile-technical-info">
+                  <div><span>Tamaño:</span><strong>{activeViewport.instance.rows}×{activeViewport.instance.columns}</strong></div>
+                  <div><span>Bits:</span><strong>{activeViewport.instance.bitsAllocated}</strong></div>
+                  {activeViewport.instance.photometricInterpretation && <div><span>Fotometría:</span><strong>{activeViewport.instance.photometricInterpretation}</strong></div>}
+                </div>
+              </section>}
+            </div>
+          </div> },
+          ...(canInspectDicomTags ? [{ id: 'dicom-tags' as const, label: 'DICOM Tags', content:
+            isSettingsOpen && settingsTab === 'dicom-tags' && (dicomTagsTarget
+              ? <DicomTagsPanel target={dicomTagsTarget} />
+              : <p className="dicom-tags-message">Selecciona una imagen para ver sus tags DICOM.</p>)
+          }] : []),
+          ...(!shareAccess ? [{ id: 'hanging-protocols' as const, label: 'Hanging protocols', content:
+            <HangingProtocolsPanel
+              open={isSettingsOpen}
+              canEdit={canEditProtocols}
+              personalProtocols={personalProtocols}
+              onProtocolsChanged={protocols => { appliedStudyRef.current = ''; setPersonalProtocols(protocols); }}
+              onApply={handleProtocolApply}
+              activeProtocolLabel={activeProtocol ? `${activeProtocol.modality} · ${state.layoutMode.toUpperCase()} · Etapa ${stageIndex + 1}/${protocolStages(activeProtocol).length}` : `Manual · ${state.layoutMode.toUpperCase()}`}
+            />
+          }] : []),
+          { id: 'short-keys', label: 'Short keys', content:
+            isSettingsOpen && settingsTab === 'short-keys' && <ShortcutSettingsPanel
+              bindings={viewerPreferences.draft.shortcuts}
+              onChange={shortcuts => viewerPreferences.changeDraft(previous => ({ ...previous, shortcuts }))}
+              disabled={preferencesDisabled}
+              canSavePresentationState={!shareAccess}
+              annotationsEnabled={config.annotationsEnabled}
+              mprEnabled={config.mprEnabled}
+              presets={viewerPreferences.draft.windowLevelPresets}
+            />
+          },
+          { id: 'window-presets', label: 'W/L Presets', content:
+            isSettingsOpen && settingsTab === 'window-presets' && <WindowPresetSettingsPanel
+              presets={viewerPreferences.draft.windowLevelPresets} shortcuts={viewerPreferences.draft.shortcuts}
+              onChange={windowLevelPresets => viewerPreferences.changeDraft(previous => ({ ...previous, windowLevelPresets }))}
+              disabled={preferencesDisabled} />
+          },
+        ]}
+      />
 
       {state.isLoaded && isMobileToolsOpen && <div id="mobile-tools-menu" className="mobile-tools-menu">
         <AnnotationToolbar
@@ -828,13 +1400,14 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             setIsMobileToolsOpen(false);
           }}
           onResetView={() => {
-            resetView();
+            resetCurrentView();
             setIsMobileToolsOpen(false);
           }}
           onInvertColors={() => {
-            invertColors();
+            invertCurrentView();
             setIsMobileToolsOpen(false);
           }}
+          undoShortcut={formatShortcutKeys(shortcutBindings.undo)}
           onUndo={() => {
             handleUndo();
             setIsMobileToolsOpen(false);
@@ -850,11 +1423,6 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
             handleLayoutChange(layout);
             setIsMobileToolsOpen(false);
           }}
-          toolsSidebarOpen={isToolsSidebarOpen}
-          onToolsToggle={() => {
-            setIsToolsSidebarOpen(previous => !previous);
-            setIsMobileToolsOpen(false);
-          }}
         />
       </div>}
       {state.isLoaded && <div className="mobile-toolbar-shell">
@@ -868,8 +1436,20 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
         >NextViewer</button>
       </div>}
 
-      {!shareAccess && <HangingProtocolsPanel open={isHangingPanelOpen} canEdit={canEditProtocols} personalProtocols={personalProtocols} onClose={() => setIsHangingPanelOpen(false)} onProtocolsChanged={protocols => { appliedStudyRef.current = ''; setPersonalProtocols(protocols); }} onApply={handleProtocolApply} />}
-      {canInspectDicomTags && dicomTagsTarget && <DicomTagsModal target={dicomTagsTarget} onClose={closeDicomTags} />}
+      {auxiliaryDialog && <ViewerAuxiliaryDialog kind={auxiliaryDialog}
+        studyUID={auxiliaryDialog === 'documents' ? activeStudy?.studyInstanceUID || studyInstanceUID : studyInstanceUID}
+        onClose={() => setAuxiliaryDialog(null)} />}
+      {contextMenu && <ViewerContextMenu position={contextMenu} onClose={closeContextMenu}
+        label={seriesContext ? 'Acciones de la serie' : 'Acciones de la imagen'}
+        items={seriesContext ? [
+          { label: 'Descargar serie', disabled: !canDownloadStudy, onSelect: () => void downloadContextSeries() },
+          { label: 'Ir a imágenes clave', disabled: !hasKeyImageTarget, onSelect: () => void goToKeyImage() },
+        ] : [{
+          label: isContextImageMarked ? 'Imagen clave marcada' : 'Marcar imagen clave',
+          disabled: !canMarkKeyImages || imageContext?.studyUID !== studyInstanceUID || Boolean(isContextImageMarked),
+          onSelect: () => void markContextImage(),
+        }]}
+      />}
     </div>
   );
 }

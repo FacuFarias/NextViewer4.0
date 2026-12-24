@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DicomInstance, DicomStudy } from '../types/dicom';
-import { buildPresentationStateDataset, parsePresentationState, restorePresentationGraphic, serializePresentationState } from './presentationState';
+import { buildPresentationStateDataset, parsePresentationState, presentationGraphicForAnnotation, restorePresentationGraphic, serializePresentationState } from './presentationState';
 
 const study: DicomStudy = {
   studyInstanceUID: '1.2.3.4', patientName: 'TEST^PATIENT', patientID: 'P1',
@@ -20,7 +20,7 @@ describe('GSPS serialization', () => {
       worldToIndex: (p: number[]) => p, indexToWorld: (p: number[]) => p,
     } }), getCurrentImageId: () => 'new-session:image', getCamera: () => ({ viewPlaneNormal: [0, 0, 1], viewUp: [0, -1, 0] }) };
     const { dataset } = buildPresentationStateDataset(study, instance, { windowWidth: 256, windowCenter: 128 }, false,
-      [{ metadata: { toolName: 'Length' }, data: { handles: { points: [[10, 20, 0], [30, 40, 0]] } } }], viewport);
+      [presentationGraphicForAnnotation({ metadata: { toolName: 'Length' }, data: { handles: { points: [[10, 20, 0], [30, 40, 0]] } } }, viewport)!]);
     const parsed = parsePresentationState(await serializePresentationState(dataset).arrayBuffer());
     const restored = restorePresentationGraphic(parsed.graphics[0], viewport, instance, 'restored');
     expect(restored.metadata).toMatchObject({ toolName: 'Length', referencedImageId: 'new-session:image' });
@@ -34,7 +34,7 @@ describe('GSPS serialization', () => {
     for (const points of [[1, 1, 10, 10, 20, 1], [1, 1, 10, 10, 20, 1, 1, 1]]) {
       const restored = restorePresentationGraphic({ type: 'POLYLINE', points }, viewport, instance, 'contour');
       expect(restored.data.contour.closed).toBe(points.length === 8);
-      const { state } = buildPresentationStateDataset(study, instance, { windowWidth: 256, windowCenter: 128 }, false, [restored], viewport);
+      const { state } = buildPresentationStateDataset(study, instance, { windowWidth: 256, windowCenter: 128 }, false, [presentationGraphicForAnnotation(restored, viewport)!]);
       expect(state.graphics[0].points.slice(0, points.length)).toEqual(points);
     }
   });
@@ -44,7 +44,7 @@ describe('GSPS serialization', () => {
     const viewport = { getImageData: () => ({ imageData: { worldToIndex: (point: number[]) => point } }) };
     const annotation = { metadata: { toolName: 'Length' }, data: { handles: { points: [[10, 20, 0], [30, 40, 0]] } } };
     const { dataset } = buildPresentationStateDataset(study, instance,
-      { windowWidth: 256, windowCenter: 128 }, false, [annotation], viewport, '1.2.3.4.6');
+      { windowWidth: 256, windowCenter: 128 }, false, [presentationGraphicForAnnotation(annotation, viewport)!], '1.2.3.4.6');
     const blob = serializePresentationState(dataset);
     expect(blob.type).toBe('application/dicom');
     const buffer = await blob.arrayBuffer();
@@ -55,15 +55,22 @@ describe('GSPS serialization', () => {
   });
 
   it('writes a Part 10 object without pixel data and preserves the image reference', async () => {
-    const viewport = { worldToCanvas: (point: number[]) => point, getImageData: () => ({ imageData: {
-      worldToIndex: (point: number[]) => point,
-    }}) };
     const { dataset, state } = buildPresentationStateDataset(study, instance,
-      { windowWidth: 400, windowCenter: 40 }, false, [], viewport, '1.2.3.4.6');
+      { windowWidth: 400, windowCenter: 40 }, false, [], '1.2.3.4.6');
     const parsed = parsePresentationState(await serializePresentationState(dataset).arrayBuffer());
     expect(parsed.sopInstanceUID).toBe(state.sopInstanceUID);
     expect(parsed.referencedSopInstanceUID).toBe(instance.sopInstanceUID);
     expect(parsed.windowWidth).toBe(400);
     expect(parsed.windowCenter).toBe(40);
+  });
+
+  it('se conserva una sola copia de la geometría tras el redondeo DICOM', async () => {
+    const { dataset } = buildPresentationStateDataset(study, instance,
+      { windowWidth: 256, windowCenter: 128 }, false, [
+        { type: 'POLYLINE', points: [11.1761234, 21, 31, 41] },
+        { type: 'POLYLINE', points: [11.176124, 21, 31, 41] },
+        { type: 'POLYLINE', points: [11, 22, 31, 41] },
+      ]);
+    expect(parsePresentationState(await serializePresentationState(dataset).arrayBuffer()).graphics).toHaveLength(2);
   });
 });
