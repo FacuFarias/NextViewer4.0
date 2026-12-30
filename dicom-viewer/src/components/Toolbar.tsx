@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { WindowLevel } from '../types/dicom';
 import type { GridLayout, HangingLayout } from '../types/hangingProtocol';
-import type { ClinicalMouseTool, ConfigurableMouseButton, MouseToolBindings } from '../types/tools';
+import type { ClinicalMouseTool, ConfigurableMouseButton, MouseToolBindings, PrimaryTool, ViewerMouseBindings } from '../types/tools';
 import { getConfig } from '../services/config';
 import { defaultWindowPresets, ADDITIONAL_WINDOW_PRESETS, type WindowPreset } from '../services/windowLevelPresets';
 import {
   IconWindowLevel,
   IconPan,
+  IconMagnify,
   IconZoom,
   IconStack,
   IconLength,
@@ -141,7 +142,7 @@ interface ClinicalToolOption {
 const NAVIGATION_TOOLS: ClinicalToolOption[] = [
   { name: 'StackScroll', Icon: IconStack, title: 'Recorrer imágenes', shortTitle: 'Stack' },
   { name: 'Zoom', Icon: IconZoom, title: 'Zoom', shortTitle: 'Zoom' },
-  { name: 'Magnify', Icon: IconZoom, title: 'Lupa de aumento', shortTitle: 'Lupa' },
+  { name: 'Magnify', Icon: IconMagnify, title: 'Lupa de aumento', shortTitle: 'Lupa' },
   { name: 'WindowLevel', Icon: IconWindowLevel, title: 'Window/Level', shortTitle: 'W/L' },
   { name: 'Pan', Icon: IconPan, title: 'Desplazar imagen', shortTitle: 'Pan' },
 ];
@@ -178,13 +179,15 @@ const MOUSE_BUTTONS: Array<{ value: ConfigurableMouseButton; label: string }> = 
 
 const MouseToolSelector: React.FC<{
   button: ConfigurableMouseButton;
-  toolName: ClinicalMouseTool;
+  toolName: PrimaryTool;
   options: ClinicalToolOption[];
   onChange: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;
 }> = ({ button, toolName, options, onChange }) => {
   const [open, setOpen] = useState(false);
   const selectorRef = useRef<HTMLDivElement>(null);
-  const currentTool = options.find(tool => tool.name === toolName) || NAVIGATION_TOOLS[0];
+  const currentTool = toolName === 'KeyImage' ? { title: 'Crear imagen clave', shortTitle: 'Clave' }
+    : toolName === 'Link' ? { title: 'Enlazar o desenlazar series', shortTitle: 'Link' }
+    : options.find(tool => tool.name === toolName) || NAVIGATION_TOOLS[0];
   const buttonLabel = MOUSE_BUTTONS.find(item => item.value === button)?.label || 'Botón del mouse';
 
   useEffect(() => {
@@ -244,7 +247,7 @@ const MouseToolSelector: React.FC<{
 };
 
 const MeasurementSelector: React.FC<{
-  activeTool: ClinicalMouseTool;
+  activeTool: PrimaryTool;
   onToolChange?: (toolName: ClinicalMouseTool) => void;
 }> = ({ activeTool, onToolChange }) => {
   const [open, setOpen] = useState(false);
@@ -323,7 +326,7 @@ const MeasurementSelector: React.FC<{
 };
 
 export const AnnotationToolbar: React.FC<{
-  activeTool?: ClinicalMouseTool;
+  activeTool?: PrimaryTool;
   onToolChange?: (toolName: ClinicalMouseTool) => void;
   onResetView?: () => void;
   onInvertColors?: () => void;
@@ -335,7 +338,7 @@ export const AnnotationToolbar: React.FC<{
   layout?: HangingLayout;
   onLayoutChange?: (layout: GridLayout) => void;
   children?: React.ReactNode;
-  mouseToolBindings?: MouseToolBindings;
+  mouseToolBindings?: ViewerMouseBindings;
   onMouseToolChange?: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;
   shiftMouseToolBindings?: MouseToolBindings;
   onShiftMouseToolChange?: (button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => void;

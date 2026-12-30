@@ -6428,6 +6428,89 @@ body {
   cursor: default;
 }
 
+.viewer-context-menu.radial-menu {
+  display: block;
+  width: min(288px, calc(100vw - 12px), calc(100vh - 12px));
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid #c2c9ff;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #9ba5da;
+  color: white;
+  font-size: min(13px, 4.5vmin);
+  user-select: none;
+}
+
+.radial-menu button {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border-radius: 0;
+  background: #484d99;
+  text-align: center;
+  font: inherit;
+  font-weight: 600;
+}
+
+.radial-menu button:not(.radial-close) {
+  /* Eight 45° sectors with a narrow gap between them. */
+  clip-path: polygon(50% 50%, 29.6% 0, 70.4% 0);
+  transform: rotate(var(--angle));
+}
+
+.radial-menu button span {
+  position: absolute;
+  top: 17%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(calc(-1 * var(--angle)));
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 23%;
+  line-height: 1.1;
+  text-wrap: balance;
+  pointer-events: none;
+}
+
+.radial-menu button:first-child span {
+  top: 16%;
+  width: 22%;
+  gap: 2px;
+  font-size: 0.92em;
+}
+
+.radial-menu button svg {
+  width: 1.9em;
+  height: 1.9em;
+}
+
+.radial-menu button.selected {
+  background: #394074;
+  color: #c9efff;
+}
+
+.radial-menu button:disabled {
+  background: #3b4061;
+  color: #a7aec8;
+}
+
+.viewer-context-menu.radial-menu button:hover:not(:disabled),
+.viewer-context-menu.radial-menu button:focus-visible {
+  background: #768bd2;
+  color: white;
+}
+
+.radial-menu button.radial-close {
+  inset: 39%;
+  border: 1px solid #c2c9ff;
+  border-radius: 50%;
+  background: #333967;
+  font-size: 2.3em;
+  line-height: 1;
+}
+
 .viewport-key-image-badge {
   padding: 2px 5px;
   border: 1px solid #a27220;

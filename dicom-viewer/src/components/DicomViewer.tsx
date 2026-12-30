@@ -2,7 +2,7 @@ import { getRenderingEngine, VolumeViewport, utilities as cornerstoneUtilities, 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ClinicalViewportState, DicomSeries, DicomStudy } from '../types/dicom';
 import type { GridLayout, HangingAssignment, HangingProtocol } from '../types/hangingProtocol';
-import { CLINICAL_MOUSE_TOOLS, type ClinicalMouseTool } from '../types/tools';
+import { CLINICAL_MOUSE_TOOLS, type ClinicalMouseTool, type PrimaryTool } from '../types/tools';
 import type { PresentationState } from '../types/presentationState';
 import { dicomWebService } from '../services/dicomWeb';
 import { downloadSeriesAsZip } from '../services/download';
@@ -24,7 +24,10 @@ import DicomTagsPanel from './DicomTagsPanel';
 import type { DicomTagsTarget } from '../types/dicomTags';
 import DownloadButton from './DownloadButton';
 import HangingProtocolsPanel from './HangingProtocolsPanel';
-import { IconMeasurements, IconMPR, IconSettings } from './Icons';
+import {
+  IconCircle, IconKeyImage, IconLength, IconLink, IconMagnify, IconMeasurements, IconMPR, IconPan,
+  IconSettings, IconWindowLevel, IconZoom,
+} from './Icons';
 import MPRView, { AXIAL_VIEWPORT_ID, SAGITTAL_VIEWPORT_ID, CORONAL_VIEWPORT_ID } from './MPRView';
 import ViewportDisplayOverlay from './ViewportDisplayOverlay';
 import ViewerAuxiliaryDialog, { type AuxiliaryDialogKind } from './ViewerAuxiliaryDialog';
@@ -78,7 +81,8 @@ type DividerAxis = 'column' | 'row';
 
 type ContextMenuTarget = MenuPosition & (
   | { kind: 'series'; studyUID: string; series: DicomSeries }
-  | { kind: 'image'; studyUID: string; image: KeyImage }
+  | { kind: 'image'; viewport: ClinicalViewportState }
+  | { kind: 'mpr' }
 );
 
 function menuPosition(event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>): MenuPosition {
@@ -118,7 +122,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
   const {
     state, instanceStudyNotes, instanceProgress, registerViewportElement, applyProtocolLayout, loadSeries, selectViewport,
     getSeriesWithInstances, addPresentationStates, getDisplayedViewportInstance,
-    setWindowLevel, resetWindowLevel, resetView, invertColors, getRenderViewport, clearImageAnnotations, mouseToolBindings, setMouseToolBinding,
+    setWindowLevel, resetWindowLevel, resetView, invertColors, getRenderViewport, clearImageAnnotations, mouseToolBindings, setPrimaryTool, setMouseToolBinding,
     shiftMouseToolBindings, setShiftMouseToolBinding, applyMousePreferences,
     setImageIndex, undoLastAnnotation, redoLastAnnotation, referenceLinesEnabled, setReferenceLinesEnabled,
     measurements, completedMeasurementUID, selectMeasurement, removeMeasurement, removeSelectedMeasurements, presentationStates,
@@ -152,7 +156,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
   const [keyImagesByStudy, setKeyImagesByStudy] = useState<Record<string, KeyImage[]>>({});
   const imageMarkerScope = useRef<{ controller: AbortController; requested: Set<string> } | null>(null);
-  const rightClickGesture = useRef<{ pointerId: number; viewportId: string; x: number; y: number; dragged: boolean } | null>(null);
+  const rightClickGesture = useRef<{ pointerId: number; target: HTMLElement; x: number; y: number; dragged: boolean } | null>(null);
   const downloadingSeries = useRef(false);
   useEffect(() => {
     setIsSettingsOpen(false);
@@ -552,11 +556,11 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     if (viewport?.element) cornerstoneTools.cancelActiveManipulations(viewport.element);
   }, [activeViewport, focusedMprViewport, getRenderViewport]);
 
-  const handleToolChange = useCallback((toolName: ClinicalMouseTool) => {
+  const handleToolChange = useCallback((toolName: PrimaryTool) => {
     if (toolName !== mouseToolBindings.primary) cancelCurrentManipulation();
-    if (!['StackScroll', 'Zoom', 'Magnify', 'WindowLevel', 'Pan'].includes(toolName)) setShowAnnotations(true);
-    setMouseToolBinding('primary', toolName);
-  }, [cancelCurrentManipulation, mouseToolBindings.primary, setMouseToolBinding]);
+    if (!['StackScroll', 'Zoom', 'Magnify', 'WindowLevel', 'Pan', 'KeyImage', 'Link'].includes(toolName)) setShowAnnotations(true);
+    setPrimaryTool(toolName);
+  }, [cancelCurrentManipulation, mouseToolBindings.primary, setPrimaryTool]);
   const handleReferenceLinesToggle = useCallback(() => {
     if (!referenceLinesAvailable) return;
     setReferenceLinesEnabled(!referenceLinesEnabled, preferredReferenceViewportId);
@@ -709,12 +713,17 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     setAlternateToolset(!alternateToolset);
   };
 
-  const toggleActiveLink = () => {
-    if (!activeViewport || (activeSeries?.instances.length || 0) < 2) return;
-    const link = viewportLinks.find(item => item.leftId === activeViewport.id || item.rightId === activeViewport.id);
-    const partner = link ? (link.leftId === activeViewport.id ? link.rightId : link.leftId)
-      : state.viewports.find(item => item.id !== activeViewport.id && item.isLoaded && (item.series?.instances.length || 0) > 1)?.id;
-    if (partner) toggleViewportLink(activeViewport.id, partner);
+  const getLinkPartner = (viewport: ClinicalViewportState) => {
+    if (!viewport.isLoaded || (viewport.series?.instances.length || 0) < 2) return;
+    const link = viewportLinks.find(item => item.leftId === viewport.id || item.rightId === viewport.id);
+    if (link) return link.leftId === viewport.id ? link.rightId : link.leftId;
+    return state.viewports.find(item => item.id !== viewport.id && item.isLoaded && (item.series?.instances.length || 0) > 1)?.id;
+  };
+
+  const toggleActiveLink = (viewport = activeViewport) => {
+    if (!viewport) return;
+    const partner = getLinkPartner(viewport);
+    if (partner) toggleViewportLink(viewport.id, partner);
   };
 
   const clearCurrentAnnotations = () => {
@@ -750,17 +759,41 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     setContextMenu({ ...menuPosition(event), kind: 'series', studyUID, series });
   };
 
-  const openImageContextMenu = (position: MenuPosition, viewport: ClinicalViewportState) => {
-    const instance = getDisplayedViewportInstance(viewport.id);
-    if (!viewport.series || !instance || !state.currentStudy) return;
-    setContextMenu({
-      ...position, kind: 'image', studyUID: viewport.series.studyInstanceUID || state.currentStudy.studyInstanceUID,
-      image: {
-        seriesInstanceUID: viewport.series.seriesInstanceUID,
-        sopInstanceUID: instance.sopInstanceUID,
-        frameNumber: instance.frameNumber ?? 1,
+  const imageMenuEvents = (viewport?: ClinicalViewportState): React.HTMLAttributes<HTMLDivElement> => {
+    const open = (position: MenuPosition) => {
+      if (viewport && !getDisplayedViewportInstance(viewport.id)) return;
+      setContextMenu(viewport ? { ...position, kind: 'image', viewport } : { ...position, kind: 'mpr' });
+    };
+    return {
+      onPointerDownCapture: event => {
+        if (event.button !== 2) return;
+        rightClickGesture.current = {
+          pointerId: event.pointerId, target: event.currentTarget, x: event.clientX, y: event.clientY, dragged: false,
+        };
       },
-    });
+      onPointerMove: event => {
+        const gesture = rightClickGesture.current;
+        if (gesture?.pointerId === event.pointerId && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 5) {
+          gesture.dragged = true;
+        }
+      },
+      onPointerCancel: () => { rightClickGesture.current = null; },
+      onPointerUp: event => {
+        const gesture = rightClickGesture.current;
+        if (event.button !== 2 || gesture?.pointerId !== event.pointerId) return;
+        rightClickGesture.current = null;
+        if (gesture.target === event.currentTarget && !gesture.dragged &&
+          Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 5) {
+          open(menuPosition(event));
+        }
+      },
+      onKeyDown: event => {
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        open(menuPosition(event));
+      },
+    };
   };
 
   const seriesContext = contextMenu?.kind === 'series' ? contextMenu : null;
@@ -821,20 +854,26 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     }
   };
 
-  const imageContext = contextMenu?.kind === 'image' ? contextMenu : null;
-  const isContextImageMarked = imageContext && keyImagesByStudy[imageContext.studyUID]?.some(item =>
-    item.sopInstanceUID === imageContext.image.sopInstanceUID &&
-    (item.frameNumber === undefined || item.frameNumber === imageContext.image.frameNumber));
-  const markContextImage = async () => {
+  const canMarkViewport = (viewport: ClinicalViewportState) =>
+    canMarkKeyImages && viewport.series && (viewport.series.studyInstanceUID || state.currentStudy?.studyInstanceUID) === studyInstanceUID;
+
+  const markDisplayedImage = async (viewport: ClinicalViewportState) => {
     const scope = imageMarkerScope.current;
-    if (!scope || !imageContext || !canMarkKeyImages || imageContext.studyUID !== studyInstanceUID || isContextImageMarked) return;
+    const instance = getDisplayedViewportInstance(viewport.id);
+    if (!scope || !instance || !viewport.series || !canMarkViewport(viewport) ||
+      keyImagesByStudy[studyInstanceUID]?.some(item => matchesImage(item, instance))) return;
+    const image: KeyImage = {
+      seriesInstanceUID: viewport.series.seriesInstanceUID,
+      sopInstanceUID: instance.sopInstanceUID,
+      frameNumber: instance.frameNumber ?? 1,
+    };
     try {
-      const marked = await markViewerKeyImage(imageContext.studyUID, imageContext.image, scope.controller.signal);
+      const marked = await markViewerKeyImage(studyInstanceUID, image, scope.controller.signal);
       if (scope.controller.signal.aborted) return;
       setKeyImagesByStudy(previous => {
-        const images = previous[imageContext.studyUID] || [];
+        const images = previous[studyInstanceUID] || [];
         if (images.some(item => item.sopInstanceUID === marked.sopInstanceUID && item.frameNumber === marked.frameNumber)) return previous;
-        return { ...previous, [imageContext.studyUID]: [...images, marked] };
+        return { ...previous, [studyInstanceUID]: [...images, marked] };
       });
     } catch (error) {
       if (!scope.controller.signal.aborted) window.alert(error instanceof Error ? error.message : 'No se pudo marcar la imagen clave.');
@@ -851,6 +890,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
     const isKeyImage = instance && viewportStudyUID && keyImagesByStudy[viewportStudyUID]?.some(item => matchesImage(item, instance));
     const scrollLink = viewportLinks.find(link => link.leftId === viewport.id || link.rightId === viewport.id);
     const partner = scrollLink && state.viewports.find(item => item.id === (scrollLink.leftId === viewport.id ? scrollLink.rightId : scrollLink.leftId));
+    const primary = mouseToolBindings.primary;
     const studyNotes = getViewportStudyNotes(
       viewportStudy, instanceStudyNotes, viewport.slot, mprActive,
       clinicalAccess && state.currentStudy?.studyInstanceUID === studyInstanceUID, shareAccess,
@@ -884,33 +924,11 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
       >
         <div className="viewport-area">
           <div className="viewport-container" tabIndex={viewport.instance ? 0 : undefined} aria-label="Imagen DICOM"
-            onPointerDownCapture={event => {
-              if (event.button !== 2) return;
-              rightClickGesture.current = {
-                pointerId: event.pointerId, viewportId: viewport.id, x: event.clientX, y: event.clientY, dragged: false,
-              };
-            }}
-            onPointerMove={event => {
-              const gesture = rightClickGesture.current;
-              if (gesture?.pointerId === event.pointerId && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 5) {
-                gesture.dragged = true;
-              }
-            }}
-            onPointerCancel={() => { rightClickGesture.current = null; }}
-            onPointerUp={event => {
-              const gesture = rightClickGesture.current;
-              if (event.button !== 2 || gesture?.pointerId !== event.pointerId) return;
-              rightClickGesture.current = null;
-              if (gesture.viewportId === viewport.id && !gesture.dragged &&
-                Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= 5) {
-                openImageContextMenu(menuPosition(event), viewport);
-              }
-            }}
-            onKeyDown={event => {
-              if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-              event.preventDefault();
-              event.stopPropagation();
-              openImageContextMenu(menuPosition(event), viewport);
+            {...imageMenuEvents(viewport)}
+            onClick={event => {
+              if (event.button !== 0 || event.shiftKey) return;
+              if (primary === 'KeyImage') void markDisplayedImage(viewport);
+              if (primary === 'Link') toggleActiveLink(viewport);
             }}
           >
             <PriorStudyWarning currentStudyInstanceUID={studyInstanceUID}
@@ -1217,7 +1235,7 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
                     currentStudyInstanceUID={studyInstanceUID} studyDate={activeStudy?.studyDate}
                     studyDescription={activeStudy?.studyDescription}
                     mouseToolBindings={mouseToolBindings} shiftMouseToolBindings={shiftMouseToolBindings}
-                    onToolChange={handleToolChange} onViewportSelect={setFocusedMprViewport} selectedViewportId={focusedMprViewport} showScale={showScale}
+                    imageMenuEvents={imageMenuEvents()} onToolChange={handleToolChange} onViewportSelect={setFocusedMprViewport} selectedViewportId={focusedMprViewport} showScale={showScale}
                     series={activeViewport.series} onBack={() => undefined} embedded />
                 </section>
               )}
@@ -1439,16 +1457,31 @@ export default function DicomViewer({ studyInstanceUID, shareAccess, clinicalAcc
       {auxiliaryDialog && <ViewerAuxiliaryDialog kind={auxiliaryDialog}
         studyUID={auxiliaryDialog === 'documents' ? activeStudy?.studyInstanceUID || studyInstanceUID : studyInstanceUID}
         onClose={() => setAuxiliaryDialog(null)} />}
-      {contextMenu && <ViewerContextMenu position={contextMenu} onClose={closeContextMenu}
-        label={seriesContext ? 'Acciones de la serie' : 'Acciones de la imagen'}
-        items={seriesContext ? [
+      {seriesContext && <ViewerContextMenu position={seriesContext} onClose={closeContextMenu}
+        label="Acciones de la serie"
+        items={[
           { label: 'Descargar serie', disabled: !canDownloadStudy, onSelect: () => void downloadContextSeries() },
           { label: 'Ir a imágenes clave', disabled: !hasKeyImageTarget, onSelect: () => void goToKeyImage() },
-        ] : [{
-          label: isContextImageMarked ? 'Imagen clave marcada' : 'Marcar imagen clave',
-          disabled: !canMarkKeyImages || imageContext?.studyUID !== studyInstanceUID || Boolean(isContextImageMarked),
-          onSelect: () => void markContextImage(),
-        }]}
+        ]}
+      />}
+      {contextMenu && contextMenu.kind !== 'series' && <ViewerContextMenu radial position={contextMenu} onClose={closeContextMenu}
+        label="Herramientas del clic izquierdo"
+        items={[
+          { label: 'Crear imagen clave', Icon: IconKeyImage, selected: mouseToolBindings.primary === 'KeyImage',
+            disabled: contextMenu.kind !== 'image' || !canMarkViewport(contextMenu.viewport), onSelect: () => handleToolChange('KeyImage') },
+          { label: 'Lupa', Icon: IconMagnify, selected: mouseToolBindings.primary === 'Magnify',
+            disabled: contextMenu.kind === 'mpr', onSelect: () => handleToolChange('Magnify') },
+          { label: 'W/L', Icon: IconWindowLevel, selected: mouseToolBindings.primary === 'WindowLevel',
+            onSelect: () => handleToolChange('WindowLevel') },
+          { label: 'Zoom', Icon: IconZoom, selected: mouseToolBindings.primary === 'Zoom', onSelect: () => handleToolChange('Zoom') },
+          { label: 'ROI Círculo', Icon: IconCircle, selected: mouseToolBindings.primary === 'CircleROI',
+            disabled: !config.annotationsEnabled, onSelect: () => handleToolChange('CircleROI') },
+          { label: 'Medir', Icon: IconLength, selected: mouseToolBindings.primary === 'Length',
+            disabled: !config.annotationsEnabled, onSelect: () => handleToolChange('Length') },
+          { label: 'Link', Icon: IconLink, selected: mouseToolBindings.primary === 'Link',
+            disabled: contextMenu.kind !== 'image' || !getLinkPartner(contextMenu.viewport), onSelect: () => handleToolChange('Link') },
+          { label: 'Pan', Icon: IconPan, selected: mouseToolBindings.primary === 'Pan', onSelect: () => handleToolChange('Pan') },
+        ]}
       />}
     </div>
   );

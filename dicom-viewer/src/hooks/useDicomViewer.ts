@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Types as CornerstoneToolsTypes } from '@cornerstonejs/tools';
 import type { ClinicalViewportState, DicomInstance, DicomSeries, DicomStudy, ViewerLayoutMode, ViewerState } from '../types/dicom';
 import type { HangingAssignment, HangingLayout } from '../types/hangingProtocol';
-import type { ClinicalMouseTool, ConfigurableMouseButton, MouseToolBindings } from '../types/tools';
+import type { ClinicalMouseTool, ConfigurableMouseButton, MouseToolBindings, PrimaryTool, ViewerMouseBindings } from '../types/tools';
 import {
   DEFAULT_MOUSE_TOOL_BINDINGS, DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
 } from '../types/tools';
@@ -145,7 +145,7 @@ export function useDicomViewer(studyInstanceUID: string) {
   const { tracker: progressTracker, instanceProgress } = useInstanceProgress();
   const [state, setState] = useState<ViewerState>(initialState);
   const [instanceStudyNotes, setInstanceStudyNotes] = useState<Record<string, string>>({});
-  const [mouseToolBindings, setMouseToolBindings] = useState<MouseToolBindings>(DEFAULT_MOUSE_TOOL_BINDINGS);
+  const [mouseToolBindings, setMouseToolBindings] = useState<ViewerMouseBindings>(DEFAULT_MOUSE_TOOL_BINDINGS);
   const [shiftMouseToolBindings, setShiftMouseToolBindings] = useState<MouseToolBindings>(DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS);
   const [measurements, setMeasurements] = useState<ViewerMeasurement[]>([]);
   const [completedMeasurementUID, setCompletedMeasurementUID] = useState<string | null>(null);
@@ -968,13 +968,17 @@ export function useDicomViewer(studyInstanceUID: string) {
     toolGroup.setToolEnabled(cornerstoneTools.ReferenceLinesTool.toolName);
   }, [state.activeViewportId]);
 
-  const applyMousePreferences = useCallback((bindings: MouseToolBindings, shiftBindings: MouseToolBindings) => {
+  const applyMousePreferences = useCallback((bindings: ViewerMouseBindings, shiftBindings: MouseToolBindings) => {
     mouseToolBindingsRef.current = bindings;
     shiftMouseToolBindingsRef.current = shiftBindings;
     setMouseToolBindings(bindings);
     setShiftMouseToolBindings(shiftBindings);
     if (toolGroupRef.current) applyMouseToolBindings(toolGroupRef.current, bindings, shiftBindings);
   }, []);
+
+  const setPrimaryTool = useCallback((toolName: PrimaryTool) => {
+    applyMousePreferences({ ...mouseToolBindingsRef.current, primary: toolName }, shiftMouseToolBindingsRef.current);
+  }, [applyMousePreferences]);
 
   const setMouseToolBinding = useCallback((button: ConfigurableMouseButton, toolName: ClinicalMouseTool) => {
     applyMousePreferences({ ...mouseToolBindingsRef.current, [button]: toolName }, shiftMouseToolBindingsRef.current);
@@ -1056,7 +1060,7 @@ export function useDicomViewer(studyInstanceUID: string) {
   return { state, instanceStudyNotes, instanceProgress, registerViewportElement, applyProtocolLayout, loadSeries, selectViewport,
     getSeriesWithInstances, addPresentationStates, getDisplayedViewportInstance,
     setWindowLevel, resetWindowLevel, resetView, invertColors, getRenderViewport, clearImageAnnotations, undoLastAnnotation, redoLastAnnotation, mouseToolBindings,
-    setMouseToolBinding, shiftMouseToolBindings, setShiftMouseToolBinding, applyMousePreferences, setImageIndex,
+    setPrimaryTool, setMouseToolBinding, shiftMouseToolBindings, setShiftMouseToolBinding, applyMousePreferences, setImageIndex,
     referenceLinesEnabled, setReferenceLinesEnabled, measurements, completedMeasurementUID, selectMeasurement,
     viewportLinks, toggleViewportLink,
     removeMeasurement, removeSelectedMeasurements, presentationStates, activePresentationStateUID,

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useCallback, useState } from 'react';
 import { RenderingEngine, Enums, volumeLoader, cache, setVolumesForViewports } from '@cornerstonejs/core';
 import * as cornerstoneTools from '@cornerstonejs/tools';
 import { DicomSeries } from '../types/dicom';
-import type { ClinicalMouseTool, MouseToolBindings } from '../types/tools';
+import type { ClinicalMouseTool, MouseToolBindings, ViewerMouseBindings } from '../types/tools';
 import ViewportDisplayOverlay from './ViewportDisplayOverlay';
 import { applyMouseToolBindings, setupToolGroup } from '../services/cornerstone';
 import { dicomWebService } from '../services/dicomWeb';
@@ -14,8 +14,9 @@ interface MPRViewProps {
   studyDate?: string;
   studyDescription?: string;
   series: DicomSeries;
-  mouseToolBindings: MouseToolBindings;
+  mouseToolBindings: ViewerMouseBindings;
   shiftMouseToolBindings: MouseToolBindings;
+  imageMenuEvents: React.HTMLAttributes<HTMLDivElement>;
   onToolChange: (tool: ClinicalMouseTool) => void;
   onViewportSelect: (id: string) => void;
   selectedViewportId: string | null;
@@ -39,6 +40,7 @@ const MPRView: React.FC<MPRViewProps> = ({
   series,
   mouseToolBindings,
   shiftMouseToolBindings,
+  imageMenuEvents,
   onToolChange,
   onViewportSelect,
   selectedViewportId,
@@ -252,6 +254,8 @@ const MPRView: React.FC<MPRViewProps> = ({
           ref={axialRef}
           id={AXIAL_VIEWPORT_ID}
           className="mpr-viewport"
+          tabIndex={isLoading ? undefined : 0}
+          {...imageMenuEvents}
           onDoubleClick={() => handleDoubleClick('axial')}
         />
         {!isLoading && <ViewportDisplayOverlay viewportId={AXIAL_VIEWPORT_ID} showScale={showScale} pixelSpacing={series.instances[0]?.pixelSpacing} />}
@@ -263,6 +267,8 @@ const MPRView: React.FC<MPRViewProps> = ({
           ref={sagittalRef}
           id={SAGITTAL_VIEWPORT_ID}
           className="mpr-viewport"
+          tabIndex={isLoading ? undefined : 0}
+          {...imageMenuEvents}
           onDoubleClick={() => handleDoubleClick('sagittal')}
         />
         {!isLoading && <ViewportDisplayOverlay viewportId={SAGITTAL_VIEWPORT_ID} showScale={showScale} pixelSpacing={series.instances[0]?.pixelSpacing} />}
@@ -274,6 +280,8 @@ const MPRView: React.FC<MPRViewProps> = ({
           ref={coronalRef}
           id={CORONAL_VIEWPORT_ID}
           className="mpr-viewport"
+          tabIndex={isLoading ? undefined : 0}
+          {...imageMenuEvents}
           onDoubleClick={() => handleDoubleClick('coronal')}
         />
         {!isLoading && <ViewportDisplayOverlay viewportId={CORONAL_VIEWPORT_ID} showScale={showScale} pixelSpacing={series.instances[0]?.pixelSpacing} />}

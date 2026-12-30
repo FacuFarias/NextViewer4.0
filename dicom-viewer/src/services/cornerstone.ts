@@ -1,7 +1,7 @@
 import { cache, Enums, eventTarget, imageLoader, init as coreInit, RenderingEngine, utilities } from '@cornerstonejs/core';
 import dicomImageLoader from '@cornerstonejs/dicom-image-loader';
 import * as cornerstoneTools from '@cornerstonejs/tools';
-import type { MouseToolBindings } from '../types/tools';
+import type { MouseToolBindings, ViewerMouseBindings } from '../types/tools';
 import {
   CLINICAL_MOUSE_TOOLS, DEFAULT_MOUSE_TOOL_BINDINGS, DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
 } from '../types/tools';
@@ -112,7 +112,7 @@ export function createToolGroup(id: string): any {
 
 export function applyMouseToolBindings(
   toolGroup: any,
-  bindings: MouseToolBindings,
+  bindings: ViewerMouseBindings,
   shiftBindings: Partial<MouseToolBindings> = DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
 ): void {
   const mouseButtons = cornerstoneTools.Enums.MouseBindings;
@@ -131,7 +131,9 @@ export function applyMouseToolBindings(
   }
 
   const bindingsByTool = new Map<string, Array<{ mouseButton?: number; modifierKey?: number; numTouchPoints?: number }>>();
-  for (const [button, toolName] of Object.entries(bindings) as Array<[keyof MouseToolBindings, string]>) {
+  for (const [button, toolName] of Object.entries(bindings) as Array<[keyof ViewerMouseBindings, string]>) {
+    // The viewer handles these actions on click, outside Cornerstone's tool group.
+    if (toolName === 'KeyImage' || toolName === 'Link') continue;
     const toolBindings = bindingsByTool.get(toolName) || [];
     toolBindings.push({ mouseButton: buttonBindings[button] });
     bindingsByTool.set(toolName, toolBindings);
@@ -160,7 +162,7 @@ export function setupToolGroup(
   toolGroup: any,
   viewportIds: string | string[],
   renderingEngineId?: string,
-  mouseToolBindings: MouseToolBindings = DEFAULT_MOUSE_TOOL_BINDINGS,
+  mouseToolBindings: ViewerMouseBindings = DEFAULT_MOUSE_TOOL_BINDINGS,
   shiftMouseToolBindings: Partial<MouseToolBindings> = DEFAULT_SHIFT_MOUSE_TOOL_BINDINGS,
 ): void {
   for (const tool of CLINICAL_TOOL_CLASSES) toolGroup.addTool(tool.toolName);

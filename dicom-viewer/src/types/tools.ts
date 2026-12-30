@@ -25,6 +25,9 @@ export interface MouseToolBindings {
   secondary: ClinicalMouseTool;
 }
 
+export type PrimaryTool = ClinicalMouseTool | 'KeyImage' | 'Link';
+export type ViewerMouseBindings = Omit<MouseToolBindings, 'primary'> & { primary: PrimaryTool };
+
 export const DEFAULT_MOUSE_TOOL_BINDINGS: MouseToolBindings = {
   primary: 'WindowLevel',
   auxiliary: 'Pan',
